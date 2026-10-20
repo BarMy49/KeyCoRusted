@@ -1,0 +1,289 @@
+use std::{fs, path::Path};
+
+use ab_glyph::{FontArc, PxScale};
+use chrono::{Datelike, Local, Timelike};
+use image::{DynamicImage, GenericImageView, GrayImage, ImageBuffer, Luma, RgbaImage};
+use imageproc::drawing::{draw_line_segment_mut, draw_text_mut, text_size};
+use serde::{Deserialize, Serialize};
+
+use crate::protocol::{DISPLAY_BUFFER_SIZE, DISPLAY_HEIGHT, DISPLAY_TEXT_MAX_CHARS, DISPLAY_WIDTH};
+
+pub const SPLASH_MODE_STATIC: &str = "static";
+pub const SPLASH_MODE_TEXT: &str = "text";
+pub const SPLASH_MODE_CLOCK: &str = "clock";
+pub const SPLASH_MODE_CUSTOM: &str = "custom";
+pub const SPLASH_MODES: &[&str] = &[SPLASH_MODE_STATIC, SPLASH_MODE_TEXT, SPLASH_MODE_CLOCK, SPLASH_MODE_CUSTOM];
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SplashConfig {
+    pub mode: String,
+    pub interval: f64,
+    pub idle_timeout: f64,
+    pub template: String,
+    pub font_size: u32,
+    pub alignment: String,
+    pub line_spacing: u32,
+}
+
+impl Default for SplashConfig {
+    fn default() -> Self {
+        Self {
+            mode: SPLASH_MODE_STATIC.into(),
+            interval: 2.0,
+            idle_timeout: 2.0,
+            template: String::new(),
+            font_size: 12,
+            alignment: "left".into(),
+            line_spacing: 2,
+        }
+    }
+}
+
+impl SplashConfig {
+    pub fn normalized(mut self) -> Self {
+        if !SPLASH_MODES.contains(&self.mode.as_str()) { self.mode = SPLASH_MODE_STATIC.into(); }
+        if !self.interval.is_finite() { self.interval = 2.0; }
+        if !self.idle_timeout.is_finite() { self.idle_timeout = 2.0; }
+        self.interval = self.interval.max(0.2);
+        self.idle_timeout = self.idle_timeout.max(0.2);
+        self.font_size = self.font_size.clamp(8, 24);
+        if !matches!(self.alignment.as_str(), "left" | "center") { self.alignment = "left".into(); }
+        self.line_spacing = self.line_spacing.min(8);
+        self
+    }
+}
+
+pub fn load_config(path: &Path) -> SplashConfig {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<SplashConfig>(&bytes).ok())
+        .unwrap_or_default()
+        .normalized()
+}
+
+pub fn save_config(path: &Path, config: &SplashConfig) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(&config.clone().normalized()).map_err(|error| error.to_string())?;
+    atomic_write(path, &bytes)
+}
+
+pub fn load_buffer(path: &Path) -> Option<Vec<u8>> {
+    let buffer = fs::read(path).ok()?;
+    (buffer.len() == DISPLAY_BUFFER_SIZE).then_some(buffer)
+}
+
+pub fn save_buffer(path: &Path, buffer: &[u8]) -> Result<(), String> {
+    if buffer.len() != DISPLAY_BUFFER_SIZE {
+        return Err(format!("splash buffer must be {DISPLAY_BUFFER_SIZE} bytes"));
+    }
+    atomic_write(path, buffer)
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let temporary = path.with_extension(format!("{}.tmp", path.extension().and_then(|value| value.to_str()).unwrap_or("data")));
+    fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::{core::PCWSTR, Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH}};
+        let temporary_wide = temporary.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+        let target_wide = path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+        unsafe { MoveFileExW(PCWSTR(temporary_wide.as_ptr()), PCWSTR(target_wide.as_ptr()), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) }
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(windows))]
+    { fs::rename(temporary, path).map_err(|error| error.to_string()) }
+}
+
+#[derive(Clone, Debug)]
+pub struct TimeInfo {
+    pub time: String,
+    pub time_short: String,
+    pub date: String,
+    pub date_short: String,
+    pub weekday: String,
+}
+
+pub fn time_info() -> TimeInfo {
+    let now = Local::now();
+    TimeInfo {
+        time: format!("{:02}:{:02}:{:02}", now.hour(), now.minute(), now.second()),
+        time_short: format!("{:02}:{:02}", now.hour(), now.minute()),
+        date: format!("{:02}.{:02}.{:04}", now.day(), now.month(), now.year()),
+        date_short: format!("{:02}/{:02}", now.day(), now.month()),
+        weekday: now.format("%A").to_string(),
+    }
+}
+
+pub fn clock_lines(info: &TimeInfo) -> Vec<String> {
+    vec![
+        "  PICO KEYPAD".into(),
+        format!("   {}", info.time),
+        format!("  {}", info.date),
+        info.weekday.chars().take(16).collect(),
+    ]
+}
+
+pub fn render_template(template: &str, info: &TimeInfo) -> Vec<String> {
+    let mut text = template.replace("\\n", "\n");
+    for (key, value) in [
+        ("{time}", info.time.as_str()),
+        ("{time_short}", info.time_short.as_str()),
+        ("{date}", info.date.as_str()),
+        ("{date_short}", info.date_short.as_str()),
+        ("{weekday}", info.weekday.as_str()),
+    ] {
+        text = text.replace(key, value);
+    }
+    let lines = if text.contains('\n') {
+        text.lines().collect::<Vec<_>>()
+    } else {
+        text.split('|').collect::<Vec<_>>()
+    };
+    lines.into_iter().take(4).map(|line| line.trim().chars().take(16).collect()).collect()
+}
+
+pub fn clock_buffer(info: &TimeInfo) -> Vec<u8> {
+    let mut image = GrayImage::new(DISPLAY_WIDTH as u32, DISPLAY_HEIGHT as u32);
+    let time_font = load_font(16, true);
+    let date_font = load_font(10, true);
+    let footer_font = load_font(9, false);
+    let time_width = text_width(&info.time, &time_font, 16.0);
+    let date_width = text_width(&info.date, &date_font, 10.0);
+    draw_text_mut(&mut image, Luma([255]), ((DISPLAY_WIDTH as i32 - time_width as i32) / 2).max(0), 0, PxScale::from(16.0), &time_font, &info.time);
+    draw_text_mut(&mut image, Luma([255]), ((DISPLAY_WIDTH as i32 - date_width as i32) / 2).max(0), 16, PxScale::from(10.0), &date_font, &info.date);
+    draw_line_segment_mut(&mut image, (0.0, 26.0), (127.0, 26.0), Luma([255]));
+    let footer = format!("{}  KEYPAD", info.weekday.to_uppercase());
+    let footer_width = text_width(&footer, &footer_font, 9.0);
+    draw_text_mut(&mut image, Luma([255]), ((DISPLAY_WIDTH as i32 - footer_width as i32) / 2).max(0), 27, PxScale::from(9.0), &footer_font, &footer);
+    image_to_buffer(&image)
+}
+
+pub fn text_buffer(lines: &[String], font_size: u32, alignment: &str, line_spacing: u32) -> Vec<u8> {
+    let font_size = font_size.clamp(8, 24) as f32;
+    let line_spacing = line_spacing.min(8) as i32;
+    let font = load_font(font_size as u32, true);
+    let mut image = GrayImage::new(DISPLAY_WIDTH as u32, DISPLAY_HEIGHT as u32);
+    let mut y = 0i32;
+    for line in lines {
+        if y + font_size as i32 > DISPLAY_HEIGHT as i32 { break; }
+        let text: String = line.chars().take(DISPLAY_TEXT_MAX_CHARS).collect();
+        let x = if alignment == "center" {
+            ((DISPLAY_WIDTH as i32 - text_width(&text, &font, font_size) as i32) / 2).max(0)
+        } else { 0 };
+        draw_text_mut(&mut image, Luma([255]), x, y, PxScale::from(font_size), &font, &text);
+        y += font_size as i32 + line_spacing;
+    }
+    image_to_buffer(&image)
+}
+
+pub fn image_to_oled_buffer(source: &DynamicImage, invert: bool) -> Result<Vec<u8>, String> {
+    let (source_width, source_height) = source.dimensions();
+    if source_width == 0 || source_height == 0 { return Err("Image is empty".into()); }
+    let rgb = source.to_rgb8();
+    let mut buffer = vec![0; DISPLAY_BUFFER_SIZE];
+    for y in 0..DISPLAY_HEIGHT {
+        let source_y = y * source_height as usize / DISPLAY_HEIGHT;
+        for x in 0..DISPLAY_WIDTH {
+            let source_x = x * source_width as usize / DISPLAY_WIDTH;
+            let pixel = rgb.get_pixel(source_x as u32, source_y as u32);
+            let [red, green, blue] = pixel.0;
+            let luminance = (red as usize * 299 + green as usize * 587 + blue as usize * 114) / 1000;
+            let lit = if invert { luminance >= 128 } else { luminance < 128 };
+            if lit { buffer[x + (y / 8) * DISPLAY_WIDTH] |= 1 << (y & 7); }
+        }
+    }
+    Ok(buffer)
+}
+
+pub fn buffer_to_image(buffer: &[u8]) -> Result<GrayImage, String> {
+    if buffer.len() != DISPLAY_BUFFER_SIZE { return Err(format!("image buffer must be {DISPLAY_BUFFER_SIZE} bytes")); }
+    let mut image = GrayImage::new(DISPLAY_WIDTH as u32, DISPLAY_HEIGHT as u32);
+    for y in 0..DISPLAY_HEIGHT {
+        for x in 0..DISPLAY_WIDTH {
+            if buffer[x + (y / 8) * DISPLAY_WIDTH] & (1 << (y & 7)) != 0 {
+                image.put_pixel(x as u32, y as u32, Luma([255]));
+            }
+        }
+    }
+    Ok(image)
+}
+
+pub fn lines_image(lines: &[String]) -> GrayImage {
+    let font = load_font(8, false);
+    let mut image = GrayImage::new(DISPLAY_WIDTH as u32, DISPLAY_HEIGHT as u32);
+    for (index, line) in lines.iter().take(4).enumerate() {
+        let text: String = line.chars().take(16).collect();
+        draw_text_mut(&mut image, Luma([255]), 0, index as i32 * 8, PxScale::from(8.0), &font, &text);
+    }
+    image
+}
+
+pub fn preview_rgba(image: &GrayImage) -> RgbaImage {
+    let scaled = image::imageops::resize(image, 256, 64, image::imageops::FilterType::Nearest);
+    ImageBuffer::from_fn(256, 64, |x, y| {
+        let value = scaled.get_pixel(x, y)[0];
+        image::Rgba([value, value, value, 255])
+    })
+}
+
+pub fn image_buffer_preview(buffer: &[u8]) -> Result<RgbaImage, String> {
+    Ok(preview_rgba(&buffer_to_image(buffer)?))
+}
+
+fn load_font(size: u32, bold: bool) -> FontArc {
+    let names = if bold { ["consolab.ttf", "consola.ttf", "courbd.ttf", "cour.ttf"] } else { ["consola.ttf", "consolab.ttf", "courbd.ttf", "cour.ttf"] };
+    let windows = std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| "C:/Windows".into());
+    for name in names {
+        if let Ok(bytes) = fs::read(windows.join("Fonts").join(name)) {
+            if let Ok(font) = FontArc::try_from_vec(bytes) { return font; }
+        }
+    }
+    let _ = size;
+    panic!("Windows fonts are required to render OLED text at {size} px")
+}
+
+fn text_width(text: &str, font: &FontArc, size: f32) -> u32 {
+    text_size(PxScale::from(size), font, text).0
+}
+
+fn image_to_buffer(image: &GrayImage) -> Vec<u8> {
+    let mut buffer = vec![0; DISPLAY_BUFFER_SIZE];
+    for y in 0..DISPLAY_HEIGHT {
+        for x in 0..DISPLAY_WIDTH {
+            if image.get_pixel(x as u32, y as u32)[0] >= 128 {
+                buffer[x + (y / 8) * DISPLAY_WIDTH] |= 1 << (y & 7);
+            }
+        }
+    }
+    buffer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splash_values_are_clamped_and_unknown_placeholders_are_kept() {
+        let config = SplashConfig { font_size: 100, line_spacing: 20, interval: 0.0, alignment: "bad".into(), ..SplashConfig::default() }.normalized();
+        assert_eq!(config.font_size, 24);
+        assert_eq!(config.line_spacing, 8);
+        assert_eq!(config.interval, 0.2);
+        assert_eq!(config.alignment, "left");
+        let info = TimeInfo { time: "12:34:56".into(), time_short: "12:34".into(), date: "01.02.2026".into(), date_short: "01/02".into(), weekday: "Monday".into() };
+        assert_eq!(render_template("{time_short} | {cpu}", &info), vec!["12:34", "{cpu}"]);
+    }
+
+    #[test]
+    fn buffers_use_the_512_byte_column_major_layout() {
+        let image = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(128, 32, image::Rgb([255, 255, 255])));
+        let buffer = image_to_oled_buffer(&image, true).unwrap();
+        assert_eq!(buffer.len(), DISPLAY_BUFFER_SIZE);
+        assert!(buffer.iter().all(|value| *value == 0xff));
+        let blank = text_buffer(&[], 12, "left", 2);
+        assert_eq!(blank.len(), DISPLAY_BUFFER_SIZE);
+        assert!(blank.iter().all(|value| *value == 0));
+    }
+}
