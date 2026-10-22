@@ -1,0 +1,382 @@
+{
+  "events": [
+    {
+      "type": "hello",
+      "device": "pico-keypad",
+      "protocol": 1,
+      "display": {
+        "ready": true,
+        "width": 128,
+        "height": 32,
+        "buffer_bytes": 512,
+        "error": null
+      },
+      "matrix": {
+        "rows": 3,
+        "cols": 4,
+        "row_pins": [
+          18,
+          17,
+          16
+        ],
+        "col_pins": [
+          22,
+          21,
+          20,
+          19
+        ]
+      },
+      "encoder": {
+        "a_pin": 26,
+        "b_pin": 27,
+        "button_pin": 28
+      }
+    },
+    {
+      "type": "pong"
+    },
+    {
+      "type": "key",
+      "event": "down",
+      "key": 1,
+      "row": 1,
+      "col": 1,
+      "row_index": 0,
+      "col_index": 0,
+      "row_pin": 18,
+      "col_pin": 22
+    },
+    {
+      "type": "key",
+      "event": "up",
+      "key": 1,
+      "row": 1,
+      "col": 1,
+      "row_index": 0,
+      "col_index": 0,
+      "row_pin": 18,
+      "col_pin": 22
+    },
+    {
+      "type": "key",
+      "event": "down",
+      "key": 2,
+      "row": 1,
+      "col": 2,
+      "row_index": 0,
+      "col_index": 1,
+      "row_pin": 18,
+      "col_pin": 21
+    },
+    {
+      "type": "key",
+      "event": "up",
+      "key": 2,
+      "row": 1,
+      "col": 2,
+      "row_index": 0,
+      "col_index": 1,
+      "row_pin": 18,
+      "col_pin": 21
+    },
+    {
+      "type": "key",
+      "event": "down",
+      "key": 3,
+      "row": 1,
+      "col": 3,
+      "row_index": 0,
+      "col_index": 2,
+      "row_pin": 18,
+      "col_pin": 20
+    },
+    {
+      "type": "key",
+      "event": "up",
+      "key": 3,
+      "row": 1,
+      "col": 3,
+      "row_index": 0,
+      "col_index": 2,
+      "row_pin": 18,
+      "col_pin": 20
+    },
+    {
+      "type": "key",
+      "event": "down",
+      "key": 4,
+      "row": 1,
+      "col": 4,
+      "row_index": 0,
+      "col_index": 3,
+      "row_pin": 18,
+      "col_pin": 19
+    },
+    {
+      "type": "key",
+      "event": "up",
+      "key": 4,
+      "row": 1,
+      "col": 4,
+      "row_index": 0,
+      "col_index": 3,
+      "row_pin": 18,
+      "col_pin": 19
+    },
+    {
+      "type": "key",
+      "event": "down",
+      "key": 5,
+      "row": 2,
+      "col": 1,
+      "row_index": 1,
+      "col_index": 0,
+      "row_pin": 17,
+      "col_pin": 22
+    },
+    {
+      "type": "key",
+      "event": "up",
+      "key": 5,
+      "row": 2,
+      "col": 1,
+      "row_index": 1,
+      "col_index": 0,
+      "row_pin": 17,
+      "col_pin": 22
+    },
+    {
+      "type": "key",
+      "event": "down",
+      "key": 6,
+      "row": 2,
+      "col": 2,
+      "row_index": 1,
+      "col_index": 1,
+      "row_pin": 17,
+      "col_pin": 21
+    },
+    {
+      "type": "key",
+      "event": "up",
+      "key": 6,
+      "row": 2,
+      "col": 2,
+      "row_index": 1,
+      "col_index": 1,
+      "row_pin": 17,
+      "col_pin": 21
+    },
+    {
+      "type": "key",
+      "event": "down",
+      "key": 7,
+      "row": 2,
+      "col": 3,
+      "row_index": 1,
+      "col_index": 2,
+      "row_pin": 17,
+      "col_pin": 20
+    },
+    {
+      "type": "key",
+      "event": "up",
+      "key": 7,
+      "row": 2,
+      "col": 3,
+      "row_index": 1,
+      "col_index": 2,
+      "row_pin": 17,
+      "col_pin": 20
+    },
+    {
+      "type": "key",
+      "event": "down",
+      "key": 8,
+      "row": 2,
+      "col": 4,
+      "row_index": 1,
+      "col_index": 3,
+      "row_pin": 17,
+      "col_pin": 19
+    },
+    {
+      "type": "key",
+      "event": "up",
+      "key": 8,
+      "row": 2,
+      "col": 4,
+      "row_index": 1,
+      "col_index": 3,
+      "row_pin": 17,
+      "col_pin": 19
+    },
+    {
+      "type": "key",
+      "event": "down",
+      "key": 9,
+      "row": 3,
+      "col": 1,
+      "row_index": 2,
+      "col_index": 0,
+      "row_pin": 16,
+      "col_pin": 22
+    },
+    {
+      "type": "key",
+      "event": "up",
+      "key": 9,
+      "row": 3,
+      "col": 1,
+      "row_index": 2,
+      "col_index": 0,
+      "row_pin": 16,
+      "col_pin": 22
+    },
+    {
+      "type": "key",
+      "event": "down",
+      "key": 10,
+      "row": 3,
+      "col": 2,
+      "row_index": 2,
+      "col_index": 1,
+      "row_pin": 16,
+      "col_pin": 21
+    },
+    {
+      "type": "key",
+      "event": "up",
+      "key": 10,
+      "row": 3,
+      "col": 2,
+      "row_index": 2,
+      "col_index": 1,
+      "row_pin": 16,
+      "col_pin": 21
+    },
+    {
+      "type": "key",
+      "event": "down",
+      "key": 11,
+      "row": 3,
+      "col": 3,
+      "row_index": 2,
+      "col_index": 2,
+      "row_pin": 16,
+      "col_pin": 20
+    },
+    {
+      "type": "key",
+      "event": "up",
+      "key": 11,
+      "row": 3,
+      "col": 3,
+      "row_index": 2,
+      "col_index": 2,
+      "row_pin": 16,
+      "col_pin": 20
+    },
+    {
+      "type": "key",
+      "event": "down",
+      "key": 12,
+      "row": 3,
+      "col": 4,
+      "row_index": 2,
+      "col_index": 3,
+      "row_pin": 16,
+      "col_pin": 19
+    },
+    {
+      "type": "key",
+      "event": "up",
+      "key": 12,
+      "row": 3,
+      "col": 4,
+      "row_index": 2,
+      "col_index": 3,
+      "row_pin": 16,
+      "col_pin": 19
+    },
+    {
+      "type": "encoder",
+      "event": "turn",
+      "delta": 3,
+      "position": 3
+    },
+    {
+      "type": "encoder",
+      "event": "turn",
+      "delta": -2,
+      "position": 1
+    },
+    {
+      "type": "encoder",
+      "event": "button_down",
+      "pressed": true,
+      "position": 1
+    },
+    {
+      "type": "encoder",
+      "event": "button_up",
+      "pressed": false,
+      "position": 1
+    },
+    {
+      "type": "mode",
+      "state": "secret"
+    },
+    {
+      "type": "mode",
+      "state": "normal"
+    },
+    {
+      "type": "ack",
+      "command": "display",
+      "result": {
+        "mode": "text"
+      }
+    },
+    {
+      "type": "ack",
+      "command": "display",
+      "result": {
+        "mode": "image",
+        "bytes": 512
+      }
+    },
+    {
+      "type": "error",
+      "where": "display",
+      "message": "I2C write failed"
+    }
+  ],
+  "commands": [
+    {
+      "type": "ping"
+    },
+    {
+      "type": "disconnect"
+    },
+    {
+      "type": "display",
+      "mode": "clear"
+    },
+    {
+      "type": "display",
+      "mode": "text",
+      "lines": [
+        "PICO KEYPAD",
+        "1234567890123456"
+      ],
+      "clear": true
+    },
+    {
+      "type": "display",
+      "mode": "image",
+      "encoding": "base64",
+      "data": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    }
+  ]
+}

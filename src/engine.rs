@@ -1,13 +1,31 @@
-use std::{collections::BTreeMap, io::{Read, Write}, path::PathBuf, sync::mpsc::{self, Receiver, Sender}, thread, time::{Duration, Instant}};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    io::{Read, Write},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
 
 use serde_json::{Value, json};
-use serialport::{ClearBuffer, SerialPort};
 
 use crate::{
-    actions::{Action, ActionRunner, ACTION_DISCORD, ACTION_DISABLED, ACTION_TOGGLE, DISPLAY_IMAGE, DISPLAY_MEDIA, DISPLAY_NONE, DISPLAY_TEXT, DISPLAY_VOLUME, discord_toggle_state, discord_voice_fields, display_lines_from_value, event_id_from_message},
+    actions::{
+        ACTION_DISABLED, ACTION_DISCORD, ACTION_TOGGLE, Action, ActionRunner, DISPLAY_IMAGE,
+        DISPLAY_MEDIA, DISPLAY_NONE, DISPLAY_TEXT, DISPLAY_VOLUME, discord_toggle_state,
+        discord_voice_fields_for_steps, display_lines_from_value, event_id_from_message,
+    },
     discord::DiscordSession,
-    protocol,
-    splash::{self, SplashConfig, SPLASH_MODE_CLOCK, SPLASH_MODE_CUSTOM, SPLASH_MODE_STATIC, SPLASH_MODE_TEXT},
+    events::UiEventSender,
+    execution::{ActionWorker, Work, WorkerEvent},
+    protocol::{self, DeviceInfo},
+    splash::{
+        self, SPLASH_MODE_CLOCK, SPLASH_MODE_CUSTOM, SPLASH_MODE_STATIC, SPLASH_MODE_TEXT,
+        SplashConfig,
+    },
     store::{ActionStore, AppSettings, PresenceSettings},
     system,
 };
@@ -20,15 +38,41 @@ pub struct PortInfo {
 
 #[derive(Clone, Debug)]
 pub enum UiEvent {
-    Status { text: String, connected: bool, port: Option<String> },
+    Status {
+        text: String,
+        connected: bool,
+        port: Option<String>,
+    },
+    DeviceInfo(Option<DeviceInfo>),
+    DeviceMode(bool),
     Log(String),
-    KeyState { key: i64, pressed: bool },
-    EncoderState { direction: Option<String>, pressed: Option<bool> },
+    KeyState {
+        key: i64,
+        pressed: bool,
+    },
+    EncoderState {
+        direction: Option<String>,
+        steps: i64,
+        pressed: Option<bool>,
+    },
     DisplayLines(Vec<String>),
     DisplayBuffer(Vec<u8>),
-    Ports { ports: Vec<PortInfo>, preferred_port: Option<String> },
+    Ports {
+        ports: Vec<PortInfo>,
+        preferred_port: Option<String>,
+    },
     Actions(BTreeMap<String, Action>),
-    ToggleState { event_id: String, state: bool },
+    ToggleState {
+        event_id: String,
+        state: bool,
+    },
+    OperationResult {
+        operation: String,
+        result: Result<(), String>,
+    },
+    SplashSaved(SplashConfig),
+    SplashBufferSaved(Vec<u8>),
+    ActionCleared(String),
 }
 
 pub enum EngineCommand {
@@ -39,8 +83,9 @@ pub enum EngineCommand {
     SetAction(String, Action),
     ClearAction(String),
     RunAction(Action),
-    SendText(Vec<String>),
-    SystemStatusReady(Vec<String>),
+    ActionDisplay(u64, Vec<String>),
+    ActionCompleted(u64, Result<(), String>),
+    SystemStatusReady(u64, Vec<String>),
     SetSplash(SplashConfig),
     SaveSplash(Vec<u8>),
     SendBuffer(Vec<u8>),
@@ -49,19 +94,83 @@ pub enum EngineCommand {
     Stop,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeviceMode {
+    Normal,
+    Secret,
+}
+
+struct PendingKeyOneTap {
+    down: Option<Value>,
+    up: Option<Value>,
+    dispatch_at: Option<Instant>,
+}
+
+struct QueuedAction {
+    event_id: Option<String>,
+    action: Action,
+    steps: u64,
+}
+
+trait Transport: Read + Write + Send {}
+impl<T: Read + Write + Send> Transport for T {}
+
+const KEY_ONE_RELEASE_GRACE: Duration = Duration::from_millis(120);
+const MAX_ENCODER_ACTION_STEPS: u64 = 32;
+const SECRET_MODE_KEY: i64 = 1;
+
 #[derive(Clone)]
 pub struct EngineHandle {
     sender: Sender<EngineCommand>,
+    lifetime: Arc<EngineLifetime>,
+}
+
+struct EngineLifetime {
+    sender: Sender<EngineCommand>,
+    thread: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+impl Drop for EngineLifetime {
+    fn drop(&mut self) {
+        let _ = self.sender.send(EngineCommand::Stop);
+        if let Ok(thread) = self.thread.get_mut()
+            && let Some(thread) = thread.take()
+        {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl EngineHandle {
-    pub fn start(data_dir: PathBuf, action_path: PathBuf, initial_port: Option<String>, events: Sender<UiEvent>) -> Self {
+    pub fn start(
+        data_dir: PathBuf,
+        action_path: PathBuf,
+        initial_port: Option<String>,
+        events: UiEventSender,
+    ) -> Result<Self, String> {
         let (sender, receiver) = mpsc::channel();
         let actor_sender = sender.clone();
-        thread::Builder::new().name("keycorusted-engine".into()).spawn(move || {
-            EngineActor::new(receiver, actor_sender, events, data_dir, action_path, initial_port).run();
-        }).expect("failed to start device engine");
-        Self { sender }
+        let thread = thread::Builder::new()
+            .name("keycorusted-engine".into())
+            .spawn(move || {
+                EngineActor::new(
+                    receiver,
+                    actor_sender,
+                    events,
+                    data_dir,
+                    action_path,
+                    initial_port,
+                )
+                .run();
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            lifetime: Arc::new(EngineLifetime {
+                sender: sender.clone(),
+                thread: Mutex::new(Some(thread)),
+            }),
+            sender,
+        })
     }
 
     pub fn send(&self, command: EngineCommand) {
@@ -71,22 +180,34 @@ impl EngineHandle {
     pub fn stop(&self) {
         let _ = self.sender.send(EngineCommand::Stop);
     }
+
+    pub fn shutdown(&self) {
+        self.stop();
+        if let Ok(mut thread) = self.lifetime.thread.lock()
+            && let Some(thread) = thread.take()
+        {
+            let _ = thread.join();
+        }
+    }
 }
 
 struct EngineActor {
     receiver: Receiver<EngineCommand>,
     sender: Sender<EngineCommand>,
-    events: Sender<UiEvent>,
-    port: Option<Box<dyn SerialPort>>,
+    events: UiEventSender,
+    port: Option<Box<dyn Transport>>,
     port_name: Option<String>,
     last_port: Option<String>,
-    serial_buffer: Vec<u8>,
+    serial_buffer: protocol::LineDecoder,
     last_rx: Instant,
     next_ping: Instant,
     reconnect_at: Option<Instant>,
     auto_reconnect: bool,
-    dev_busy: bool,
-    ready_status: Option<String>,
+    device_responding: bool,
+    device_mode: DeviceMode,
+    device_info: Option<DeviceInfo>,
+    pending_key_one_tap: Option<PendingKeyOneTap>,
+    completed_key_one_taps: VecDeque<PendingKeyOneTap>,
     store: ActionStore,
     splash_config: SplashConfig,
     data_dir: PathBuf,
@@ -96,10 +217,30 @@ struct EngineActor {
     presence_settings: PresenceSettings,
     last_status_line: String,
     session_start: i64,
+    actions: VecDeque<QueuedAction>,
+    worker: Option<ActionWorker>,
+    active_action: Option<(u64, Action)>,
+    worker_in_flight: Option<u64>,
+    action_sequence: u64,
+    display_sequence: u64,
+    status_in_flight: bool,
+    status_thread: Option<thread::JoinHandle<()>>,
+    pending_status: Option<(u64, String)>,
+    display_pending: bool,
+    next_display: Option<Value>,
+    display_deadline: Option<Instant>,
+    probe_delay: Duration,
 }
 
 impl EngineActor {
-    fn new(receiver: Receiver<EngineCommand>, sender: Sender<EngineCommand>, events: Sender<UiEvent>, data_dir: PathBuf, action_path: PathBuf, initial_port: Option<String>) -> Self {
+    fn new(
+        receiver: Receiver<EngineCommand>,
+        sender: Sender<EngineCommand>,
+        events: UiEventSender,
+        data_dir: PathBuf,
+        action_path: PathBuf,
+        initial_port: Option<String>,
+    ) -> Self {
         let store = ActionStore::load(action_path);
         let splash_config = splash::load_config(&data_dir.join("splash_config.json"));
         let app_settings = AppSettings::load(&data_dir.join("settings.json"));
@@ -110,13 +251,16 @@ impl EngineActor {
             port: None,
             port_name: None,
             last_port: initial_port.or(app_settings.port),
-            serial_buffer: Vec::new(),
+            serial_buffer: protocol::LineDecoder::default(),
             last_rx: Instant::now(),
             next_ping: Instant::now(),
             reconnect_at: None,
             auto_reconnect: app_settings.connect_on_start,
-            dev_busy: false,
-            ready_status: None,
+            device_responding: false,
+            device_mode: DeviceMode::Normal,
+            device_info: None,
+            pending_key_one_tap: None,
+            completed_key_one_taps: VecDeque::new(),
             store,
             splash_config,
             data_dir,
@@ -126,20 +270,55 @@ impl EngineActor {
             presence_settings: app_settings.presence,
             last_status_line: String::new(),
             session_start: chrono::Local::now().timestamp(),
+            actions: VecDeque::new(),
+            worker: None,
+            active_action: None,
+            worker_in_flight: None,
+            action_sequence: 0,
+            display_sequence: 0,
+            status_in_flight: false,
+            status_thread: None,
+            pending_status: None,
+            display_pending: false,
+            next_display: None,
+            display_deadline: None,
+            probe_delay: Duration::from_secs(1),
         };
-        let _ = engine.events.send(UiEvent::Actions(engine.store.actions.clone()));
+        if let Some(error) = &engine.store.load_error {
+            engine.log(error.clone());
+        }
+        if let Err(error) = AppSettings::try_load(&engine.data_dir.join("settings.json")) {
+            engine.log(error);
+        }
+        if let Err(error) = splash::try_load_config(&engine.data_dir.join("splash_config.json")) {
+            engine.log(error);
+        }
+        let _ = engine
+            .events
+            .send(UiEvent::Actions(engine.store.actions.clone()));
         engine
     }
 
     fn run(mut self) {
-        let _ = self.events.send(UiEvent::Status { text: "Disconnected".into(), connected: false, port: None });
+        let _ = self.events.send(UiEvent::Status {
+            text: "Disconnected".into(),
+            connected: false,
+            port: None,
+        });
         self.apply_presence(self.presence_settings.clone());
         loop {
-            while let Ok(command) = self.receiver.try_recv() {
+            for _ in 0..256 {
+                let Ok(command) = self.receiver.try_recv() else {
+                    break;
+                };
                 if matches!(command, EngineCommand::Stop) {
                     self.disconnect(false);
                     self.clear_presence_activity();
                     self.discord = None;
+                    self.worker.take();
+                    if let Some(worker) = self.status_thread.take() {
+                        let _ = worker.join();
+                    }
                     return;
                 }
                 self.handle_command(command);
@@ -147,6 +326,7 @@ impl EngineActor {
             self.poll_serial();
             self.tick_timers();
             self.tick_discord();
+            self.start_next_action();
             thread::sleep(Duration::from_millis(20));
         }
     }
@@ -155,60 +335,150 @@ impl EngineActor {
         match command {
             EngineCommand::Connect(port) => self.connect(port),
             EngineCommand::ToggleConnection(port) => {
-                if self.port.is_some() { self.disconnect(true); } else { self.connect(port); }
+                if self.port.is_some() {
+                    self.disconnect(true);
+                } else {
+                    self.connect(port);
+                }
             }
             EngineCommand::RefreshPorts => self.refresh_ports(),
             EngineCommand::SetAutoReconnect(enabled) => {
                 self.auto_reconnect = enabled;
-                if !enabled { self.reconnect_at = None; }
-                else if self.port.is_none() && self.last_port.is_some() { self.schedule_reconnect(); }
+                if !enabled {
+                    self.reconnect_at = None;
+                } else if self.port.is_none() && self.last_port.is_some() {
+                    self.schedule_reconnect();
+                }
             }
             EngineCommand::SetAction(event_id, action) => {
-                if let Err(error) = self.store.set(event_id.clone(), action) { self.log(format!("Failed to save action: {error}")); }
+                let result = action
+                    .validate()
+                    .and_then(|()| self.store.set(event_id.clone(), action));
+                self.operation_result(format!("Save action {event_id}"), result);
                 self.emit_actions();
             }
             EngineCommand::ClearAction(event_id) => {
-                if let Err(error) = self.store.clear(&event_id) { self.log(format!("Failed to clear action: {error}")); }
+                let result = self.store.clear(&event_id);
+                if result.is_ok() {
+                    let _ = self.events.send(UiEvent::ActionCleared(event_id.clone()));
+                }
+                self.operation_result(format!("Clear action {event_id}"), result);
                 self.emit_actions();
             }
-            EngineCommand::RunAction(action) => self.run_action(action),
-            EngineCommand::SendText(lines) => self.display_from_action(lines),
-            EngineCommand::SystemStatusReady(lines) => self.complete_system_status(lines),
+            EngineCommand::RunAction(action) => self.enqueue_action(None, action, 1),
+            EngineCommand::ActionDisplay(sequence, lines) => {
+                if self
+                    .active_action
+                    .as_ref()
+                    .is_some_and(|(active, _)| *active == sequence)
+                {
+                    self.display_from_action(lines);
+                }
+            }
+            EngineCommand::ActionCompleted(sequence, result) => {
+                if self.worker_in_flight == Some(sequence) {
+                    self.worker_in_flight = None;
+                }
+                if self
+                    .active_action
+                    .as_ref()
+                    .is_some_and(|(active, _)| *active == sequence)
+                {
+                    let (_, action) = self.active_action.take().unwrap();
+                    if let Err(error) = result {
+                        self.log(format!("ACTION ERROR: {error}"));
+                    } else {
+                        let display = if action.display == DISPLAY_NONE {
+                            Action::default_display_for_kind(&action.kind)
+                        } else {
+                            &action.display
+                        };
+                        self.apply_display(display, &action.display_value);
+                    }
+                }
+            }
+            EngineCommand::SystemStatusReady(sequence, lines) => {
+                self.status_in_flight = false;
+                if let Some(worker) = self.status_thread.take() {
+                    let _ = worker.join();
+                }
+                if sequence == self.display_sequence {
+                    self.complete_system_status(lines);
+                }
+                if let Some((pending_sequence, kind)) = self.pending_status.take()
+                    && pending_sequence == self.display_sequence
+                {
+                    self.start_system_status(pending_sequence, kind);
+                }
+            }
             EngineCommand::SetSplash(config) => {
-                self.splash_config = config.normalized();
-                if let Err(error) = splash::save_config(&self.data_dir.join("splash_config.json"), &self.splash_config) { self.log(format!("Failed to save splash config: {error}")); }
+                let config = config.normalized();
+                let result =
+                    splash::save_config(&self.data_dir.join("splash_config.json"), &config);
+                if result.is_ok() {
+                    self.splash_config = config.clone();
+                    self.arm_splash_timer();
+                    let _ = self.events.send(UiEvent::SplashSaved(config));
+                }
+                self.operation_result("Save splash configuration".into(), result);
             }
             EngineCommand::SaveSplash(buffer) => {
-                if let Err(error) = splash::save_buffer(&self.data_dir.join("splash.bin"), &buffer) { self.log(format!("Failed to save splash image: {error}")); }
+                let result = splash::save_buffer(&self.data_dir.join("splash.bin"), &buffer);
+                if result.is_ok() {
+                    let _ = self.events.send(UiEvent::SplashBufferSaved(buffer));
+                }
+                self.operation_result("Save splash image".into(), result);
             }
             EngineCommand::SendBuffer(buffer) => self.send_buffer(buffer),
-            EngineCommand::PreviewSplash => { self.send_splash(); }
+            EngineCommand::PreviewSplash => {
+                self.send_splash();
+            }
             EngineCommand::ApplyPresence(settings) => self.apply_presence(settings),
             EngineCommand::Stop => self.disconnect(false),
         }
     }
 
     fn connect(&mut self, requested_port: Option<String>) {
-        if self.port.is_some() { self.disconnect(false); }
+        if self.port.is_some() {
+            self.disconnect(false);
+        }
+        self.cancel_actions();
+        self.serial_buffer.clear();
+        self.reset_display_session();
+        self.probe_delay = Duration::from_secs(1);
         self.reconnect_at = None;
-        let selected = requested_port.filter(|port| !port.trim().is_empty()).or_else(|| self.last_port.clone()).or_else(Self::autodetect_port);
+        self.device_mode = DeviceMode::Normal;
+        self.device_info = None;
+        self.device_responding = false;
+        self.pending_key_one_tap = None;
+        let _ = self.events.send(UiEvent::DeviceInfo(None));
+        let _ = self.events.send(UiEvent::DeviceMode(false));
+        let selected = requested_port
+            .filter(|port| !port.trim().is_empty())
+            .or_else(|| self.last_port.clone())
+            .or_else(Self::autodetect_port);
         let Some(selected) = selected else {
             self.log("No serial port selected and autodetect found nothing".into());
-            let _ = self.events.send(UiEvent::Status { text: "No serial port selected".into(), connected: false, port: None });
+            let _ = self.events.send(UiEvent::Status {
+                text: "No serial port selected".into(),
+                connected: false,
+                port: None,
+            });
             return;
         };
         self.last_port = Some(selected.clone());
-        let _ = self.events.send(UiEvent::Status { text: "Connecting...".into(), connected: false, port: None });
-        match serialport::new(&selected, 115_200).timeout(Duration::from_millis(5)).open() {
+        let _ = self.events.send(UiEvent::Status {
+            text: "Connecting...".into(),
+            connected: false,
+            port: None,
+        });
+        match crate::transport::SerialTransport::open(&selected) {
             Ok(port) => {
-                let _ = port.clear(ClearBuffer::Input);
-                self.port = Some(port);
+                self.port = Some(Box::new(port));
                 self.port_name = Some(selected.clone());
                 self.last_rx = Instant::now();
-                self.next_ping = Instant::now();
-                self.ready_status = None;
-                self.dev_busy = false;
-                let _ = self.events.send(UiEvent::Status { text: format!("Connected to {selected}"), connected: true, port: Some(selected.clone()) });
+                self.next_ping = Instant::now() + self.probe_delay;
+                self.publish_device_status();
                 self.log(format!("Connected to {selected}"));
                 self.send_json(&protocol::build_ping());
                 self.arm_splash_timer();
@@ -216,7 +486,11 @@ impl EngineActor {
             }
             Err(error) => {
                 self.log(format!("Connection failed: {error}"));
-                let _ = self.events.send(UiEvent::Status { text: "Disconnected".into(), connected: false, port: None });
+                let _ = self.events.send(UiEvent::Status {
+                    text: "Disconnected".into(),
+                    connected: false,
+                    port: None,
+                });
                 self.schedule_reconnect();
             }
         }
@@ -227,220 +501,696 @@ impl EngineActor {
         self.reconnect_at = None;
         self.next_splash = None;
         self.in_splash_mode = false;
-        if let Some(port) = self.port.as_mut() {
+        if self.device_mode == DeviceMode::Normal
+            && self.device_responding
+            && let Some(port) = self.port.as_mut()
+        {
             let _ = port.write_all(&protocol::encode_command(&json!({"type":"disconnect"})));
-            let _ = port.flush();
         }
         self.port = None;
+        self.cancel_actions();
+        self.serial_buffer.clear();
+        self.reset_display_session();
+        self.reset_input_feedback();
         self.port_name = None;
-        self.dev_busy = false;
+        self.device_mode = DeviceMode::Normal;
+        self.device_responding = false;
+        self.device_info = None;
+        self.pending_key_one_tap = None;
+        let _ = self.events.send(UiEvent::DeviceMode(false));
+        let _ = self.events.send(UiEvent::DeviceInfo(None));
         if report {
-            let _ = self.events.send(UiEvent::Status { text: "Disconnected".into(), connected: false, port: None });
+            let _ = self.events.send(UiEvent::Status {
+                text: "Disconnected".into(),
+                connected: false,
+                port: None,
+            });
             self.log("Disconnected".into());
         }
-        if clear_presence { self.clear_presence_activity(); }
+        if clear_presence {
+            self.clear_presence_activity();
+        }
     }
 
     fn schedule_reconnect(&mut self) {
-        if self.auto_reconnect && self.last_port.is_some() && self.port.is_none() && self.reconnect_at.is_none() {
+        if self.auto_reconnect
+            && self.last_port.is_some()
+            && self.port.is_none()
+            && self.reconnect_at.is_none()
+        {
             self.reconnect_at = Some(Instant::now() + Duration::from_secs(5));
         }
     }
 
     fn refresh_ports(&mut self) {
         let ports = match serialport::available_ports() {
-            Ok(ports) => ports.into_iter().map(|port| PortInfo { device: port.port_name.clone(), label: format!("{} - {:?}", port.port_name, port.port_type) }).collect::<Vec<_>>(),
+            Ok(ports) => ports
+                .into_iter()
+                .map(|port| PortInfo {
+                    device: port.port_name.clone(),
+                    label: format!("{} - {:?}", port.port_name, port.port_type),
+                })
+                .collect::<Vec<_>>(),
             Err(error) => {
                 self.log(format!("Serial port scan failed: {error}"));
                 Vec::new()
             }
         };
-        for port in &ports { self.log(port.label.clone()); }
-        if self.last_port.as_deref().unwrap_or("").is_empty() {
-            self.last_port = Self::autodetect_port().or_else(|| ports.first().map(|port| port.device.clone()));
+        for port in &ports {
+            self.log(port.label.clone());
         }
-        let _ = self.events.send(UiEvent::Ports { ports, preferred_port: self.last_port.clone() });
+        if self.last_port.as_deref().unwrap_or("").is_empty() {
+            self.last_port = Self::autodetect_port();
+        }
+        let _ = self.events.send(UiEvent::Ports {
+            ports,
+            preferred_port: self.last_port.clone(),
+        });
     }
 
     fn autodetect_port() -> Option<String> {
         let ports = serialport::available_ports().ok()?;
-        for port in &ports {
-            let description = format!("{} {:?}", port.port_name, port.port_type).to_ascii_lowercase();
-            if ["pico", "rp2040", "micropython", "circuitpython", "usb serial device"].iter().any(|hint| description.contains(hint)) {
-                return Some(port.port_name.clone());
-            }
-        }
-        (ports.len() == 1).then(|| ports[0].port_name.clone())
+        let mut candidates = ports.into_iter().filter(|port| matches!(&port.port_type, serialport::SerialPortType::UsbPort(info) if info.vid == 0x2e8a));
+        let first = candidates.next()?;
+        candidates.next().is_none().then_some(first.port_name)
     }
 
     fn poll_serial(&mut self) {
-        let Some(port) = self.port.as_mut() else { return; };
+        let Some(port) = self.port.as_mut() else {
+            return;
+        };
         let mut bytes = [0u8; 1024];
         match port.read(&mut bytes) {
             Ok(count) if count > 0 => {
-                self.last_rx = Instant::now();
-                self.serial_buffer.extend_from_slice(&bytes[..count]);
-                while let Some(newline) = self.serial_buffer.iter().position(|byte| *byte == b'\n') {
-                    let line = self.serial_buffer.drain(..=newline).collect::<Vec<_>>();
-                    let message = protocol::parse_serial_line(&line);
+                for message in self.serial_buffer.feed(&bytes[..count]) {
                     self.handle_message(message);
                 }
-                if self.serial_buffer.len() > 16_384 { self.serial_buffer.clear(); }
             }
             Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::TimedOut || error.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(error) => {
-                self.log(format!("Connection error: {error}"));
-                self.port = None;
-                self.port_name = None;
-                self.dev_busy = false;
-                let _ = self.events.send(UiEvent::Status { text: "Disconnected".into(), connected: false, port: None });
-                self.schedule_reconnect();
-            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::TimedOut
+                    || error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => self.connection_failed(format!("Serial read failed: {error}")),
         }
     }
 
+    fn connection_failed(&mut self, error: String) {
+        self.port = None;
+        self.disconnect(false);
+        self.log(error);
+        let _ = self.events.send(UiEvent::Status {
+            text: "Disconnected".into(),
+            connected: false,
+            port: None,
+        });
+        self.schedule_reconnect();
+    }
+
+    fn reset_display_session(&mut self) {
+        self.display_pending = false;
+        self.next_display = None;
+        self.display_deadline = None;
+    }
+
+    fn reset_input_feedback(&self) {
+        for key in 1..=12 {
+            let _ = self.events.send(UiEvent::KeyState {
+                key,
+                pressed: false,
+            });
+        }
+        let _ = self.events.send(UiEvent::EncoderState {
+            direction: Some(String::new()),
+            steps: 0,
+            pressed: Some(false),
+        });
+    }
+
     fn handle_message(&mut self, message: Value) {
+        if !protocol::valid_device_message(&message) {
+            if message["type"] == "hello" {
+                self.cancel_actions();
+                self.reset_display_session();
+                self.device_responding = false;
+                self.device_info = DeviceInfo::from_hello(&message);
+                let _ = self
+                    .events
+                    .send(UiEvent::DeviceInfo(self.device_info.clone()));
+                self.log(
+                    "Unsupported firmware identity or protocol; waiting for compatible firmware"
+                        .into(),
+                );
+            } else if message["type"] != "empty" {
+                self.log(
+                    message
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("Ignored invalid firmware message: {message}")),
+                );
+            }
+            return;
+        }
+        if message["type"] != "hello"
+            && self.device_info.as_ref().is_some_and(|info| {
+                info.protocol.is_some_and(|version| version != 1)
+                    || info
+                        .device
+                        .as_deref()
+                        .is_some_and(|device| device != "pico-keypad")
+            })
+        {
+            return;
+        }
+        self.last_rx = Instant::now();
+        self.probe_delay = Duration::from_secs(1);
+        if !self.device_responding {
+            self.device_responding = true;
+            self.publish_device_status();
+            self.arm_splash_timer();
+        }
         match message["type"].as_str().unwrap_or("") {
             "hello" => {
-                let ready = if message.pointer("/display/ready").and_then(Value::as_bool).unwrap_or(false) { "ready" } else { "not ready" };
-                self.ready_status = Some(format!("Connected, display {ready}"));
-                if !self.dev_busy { let _ = self.events.send(UiEvent::Status { text: self.ready_status.clone().unwrap_or_default(), connected: true, port: self.port_name.clone() }); }
-                self.log(message.to_string());
+                self.cancel_actions();
+                self.reset_display_session();
+                self.reset_input_feedback();
+                if let Some(info) = DeviceInfo::from_hello(&message) {
+                    self.device_info = Some(info.clone());
+                    self.device_responding = true;
+                    if self.device_mode == DeviceMode::Secret {
+                        self.device_mode = DeviceMode::Normal;
+                        let _ = self.events.send(UiEvent::DeviceMode(false));
+                    }
+                    let _ = self.events.send(UiEvent::DeviceInfo(Some(info.clone())));
+                    self.publish_device_status();
+                    if info.protocol != Some(1) {
+                        self.log(format!(
+                            "Firmware protocol {:?}; this app supports protocol 1",
+                            info.protocol
+                        ));
+                    } else {
+                        self.log(format!(
+                            "Firmware {} connected (protocol 1)",
+                            info.device.as_deref().unwrap_or("device")
+                        ));
+                    }
+                    if info.has_display_geometry() && !info.has_supported_display() {
+                        self.log(format!(
+                            "Unsupported OLED geometry: {:?}x{:?}, {:?} bytes",
+                            info.display_width, info.display_height, info.display_buffer_bytes
+                        ));
+                    }
+                }
             }
             "key" => {
-                self.arm_splash_timer();
+                if self.device_mode == DeviceMode::Secret {
+                    return;
+                }
                 self.exit_splash_mode();
+                self.arm_splash_timer();
                 let key = message["key"].as_i64().unwrap_or(0);
                 let pressed = message["event"].as_str() == Some("down");
                 let _ = self.events.send(UiEvent::KeyState { key, pressed });
-                self.run_event_action(&message);
+                if key == SECRET_MODE_KEY {
+                    self.buffer_key_one_tap(message, pressed);
+                } else {
+                    self.run_event_action(&message);
+                }
             }
             "encoder" => {
-                self.arm_splash_timer();
+                if self.device_mode == DeviceMode::Secret {
+                    return;
+                }
                 self.exit_splash_mode();
+                self.arm_splash_timer();
                 match message["event"].as_str().unwrap_or("") {
                     "turn" => {
                         let delta = message["delta"].as_i64().unwrap_or(0);
-                        let direction = (delta != 0).then(|| if delta > 0 { "cw".into() } else { "ccw".into() });
-                        let _ = self.events.send(UiEvent::EncoderState { direction, pressed: None });
+                        let direction = (delta != 0)
+                            .then(|| if delta > 0 { "cw".into() } else { "ccw".into() });
+                        let _ = self.events.send(UiEvent::EncoderState {
+                            direction,
+                            steps: delta,
+                            pressed: None,
+                        });
+                        let steps = delta.unsigned_abs().min(MAX_ENCODER_ACTION_STEPS);
+                        if delta.unsigned_abs() > MAX_ENCODER_ACTION_STEPS {
+                            self.log(format!(
+                                "Encoder movement capped at {MAX_ENCODER_ACTION_STEPS} actions"
+                            ));
+                        }
+                        self.run_event_action_steps(&message, steps);
                     }
                     "button_down" | "button_up" => {
-                        let pressed = message["pressed"].as_bool().unwrap_or(message["event"] == "button_down");
-                        let _ = self.events.send(UiEvent::EncoderState { direction: None, pressed: Some(pressed) });
+                        let pressed = message["pressed"]
+                            .as_bool()
+                            .unwrap_or(message["event"] == "button_down");
+                        let _ = self.events.send(UiEvent::EncoderState {
+                            direction: None,
+                            steps: 0,
+                            pressed: Some(pressed),
+                        });
+                        self.run_event_action(&message);
                     }
                     _ => {}
                 }
-                self.run_event_action(&message);
             }
-            "ack" => self.log(format!("ACK {}", message["result"].as_str().unwrap_or(""))),
-            "error" => self.log(format!("ERROR {}: {}", message["where"].as_str().unwrap_or(""), message["message"].as_str().unwrap_or(""))),
+            "ack" => {
+                self.display_pending = false;
+                self.display_deadline = None;
+                if message["command"].as_str() == Some("display") {
+                    self.update_display_status(true, None);
+                }
+                let command = message["command"].as_str().unwrap_or("command");
+                let detail = message
+                    .get("result")
+                    .filter(|value| !value.is_null())
+                    .map(Value::to_string)
+                    .unwrap_or_else(|| "ok".into());
+                self.log(format!("ACK {command}: {detail}"));
+            }
+            "error" => {
+                let where_ = message["where"].as_str().unwrap_or("device");
+                let error = message["message"]
+                    .as_str()
+                    .unwrap_or("Unknown firmware error");
+                if where_ == "display" {
+                    self.display_pending = false;
+                    self.display_deadline = None;
+                    self.update_display_status(false, Some(error.to_owned()));
+                }
+                self.log(format!("ERROR {where_}: {error}"));
+            }
             "pong" | "empty" => {}
             "mode" => match message["state"].as_str().unwrap_or("") {
                 "secret" => {
-                    self.dev_busy = true;
-                    let _ = self.events.send(UiEvent::Status { text: "Game mode active - keypad offline".into(), connected: false, port: None });
-                    self.log("Keypad entered game mode (K1 held)".into());
+                    self.cancel_actions();
+                    self.reset_display_session();
+                    self.reset_input_feedback();
+                    self.device_mode = DeviceMode::Secret;
+                    self.pending_key_one_tap = None;
+                    self.next_splash = None;
+                    self.in_splash_mode = false;
+                    let _ = self.events.send(UiEvent::DeviceMode(true));
+                    self.publish_device_status();
+                    self.log("Built-in game mode active; hold Key 1 to return to the app".into());
                 }
                 "normal" => {
-                    self.dev_busy = false;
-                    let text = self.ready_status.clone().unwrap_or_else(|| format!("Connected to {}", self.port_name.as_deref().unwrap_or("device")));
-                    let _ = self.events.send(UiEvent::Status { text, connected: true, port: self.port_name.clone() });
+                    self.reset_display_session();
+                    self.pending_key_one_tap = None;
+                    self.device_mode = DeviceMode::Normal;
+                    self.device_responding = true;
+                    self.last_rx = Instant::now();
+                    self.next_ping = Instant::now();
+                    let _ = self.events.send(UiEvent::DeviceMode(false));
+                    self.publish_device_status();
+                    self.arm_splash_timer();
                     self.log("Keypad returned to normal mode".into());
                 }
                 _ => {}
             },
-            _ => self.log(message.get("message").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| message.to_string())),
+            _ => self.log(
+                message
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| message.to_string()),
+            ),
         }
+    }
+
+    fn buffer_key_one_tap(&mut self, message: Value, pressed: bool) {
+        if pressed {
+            if let Some(previous) = self
+                .pending_key_one_tap
+                .take()
+                .filter(|pending| pending.up.is_some())
+            {
+                if self.completed_key_one_taps.len() < 128 {
+                    self.completed_key_one_taps.push_back(previous);
+                } else {
+                    self.log("Key 1 tap queue full; previous tap rejected".into());
+                }
+            }
+            self.pending_key_one_tap = Some(PendingKeyOneTap {
+                down: Some(message),
+                up: None,
+                dispatch_at: None,
+            });
+        } else {
+            let pending = self.pending_key_one_tap.get_or_insert(PendingKeyOneTap {
+                down: None,
+                up: None,
+                dispatch_at: None,
+            });
+            pending.up = Some(message);
+            pending.dispatch_at = Some(Instant::now() + KEY_ONE_RELEASE_GRACE);
+        }
+    }
+
+    fn flush_key_one_tap(&mut self) {
+        if self.device_mode == DeviceMode::Secret {
+            self.pending_key_one_tap = None;
+            self.completed_key_one_taps.clear();
+            return;
+        }
+        while self
+            .completed_key_one_taps
+            .front()
+            .and_then(|pending| pending.dispatch_at)
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            let pending = self.completed_key_one_taps.pop_front().unwrap();
+            self.dispatch_key_one_tap(pending);
+        }
+        let ready = self
+            .pending_key_one_tap
+            .as_ref()
+            .and_then(|pending| pending.dispatch_at)
+            .is_some_and(|dispatch_at| Instant::now() >= dispatch_at);
+        if !ready {
+            return;
+        }
+        if let Some(pending) = self.pending_key_one_tap.take() {
+            self.dispatch_key_one_tap(pending);
+        }
+    }
+
+    fn dispatch_key_one_tap(&mut self, pending: PendingKeyOneTap) {
+        if let Some(down) = pending.down {
+            self.run_event_action(&down);
+        }
+        if let Some(up) = pending.up {
+            self.run_event_action(&up);
+        }
+    }
+
+    fn publish_device_status(&self) {
+        let Some(port) = self.port_name.as_ref() else {
+            return;
+        };
+        let text = match self.device_mode {
+            DeviceMode::Secret => "Built-in game mode active · hold Key 1 to return".to_owned(),
+            DeviceMode::Normal if !self.device_responding => {
+                format!("Connected to {port} · waiting for firmware")
+            }
+            DeviceMode::Normal => match self
+                .device_info
+                .as_ref()
+                .and_then(|info| info.display_ready)
+            {
+                Some(true) => format!("Connected to {port} · OLED ready"),
+                Some(false) => format!("Connected to {port} · OLED unavailable"),
+                None => format!("Connected to {port}"),
+            },
+        };
+        let _ = self.events.send(UiEvent::Status {
+            text,
+            connected: true,
+            port: Some(port.clone()),
+        });
+    }
+
+    fn update_display_status(&mut self, ready: bool, error: Option<String>) {
+        let info = self.device_info.get_or_insert_with(DeviceInfo::default);
+        info.display_ready = Some(ready);
+        info.display_error = error;
+        let _ = self.events.send(UiEvent::DeviceInfo(Some(info.clone())));
+        self.publish_device_status();
     }
 
     fn run_event_action(&mut self, message: &Value) {
-        let Some(event_id) = event_id_from_message(message) else { return; };
+        self.run_event_action_steps(message, 1);
+    }
+
+    fn run_event_action_steps(&mut self, message: &Value, steps: u64) {
+        if steps == 0 {
+            return;
+        }
+        let Some(event_id) = event_id_from_message(message) else {
+            return;
+        };
         let action = self.store.get(&event_id);
-        if !action.enabled() { return; }
-        match action.kind.as_str() {
-            ACTION_DISCORD => self.run_discord_action(&event_id, action),
-            ACTION_TOGGLE => self.run_toggle_action(&event_id, action),
-            _ => self.run_regular_action(action),
+        if !action.enabled() {
+            return;
         }
+        self.enqueue_action(Some(event_id), action, steps);
     }
 
-    fn run_toggle_action(&mut self, event_id: &str, mut action: Action) {
-        match self.store.toggle_state(event_id) {
-            Ok(new_state) => {
-                action.state = new_state;
-                let _ = self.events.send(UiEvent::ToggleState { event_id: event_id.into(), state: new_state });
-                self.emit_actions();
+    fn enqueue_action(&mut self, event_id: Option<String>, action: Action, steps: u64) {
+        if self.device_mode == DeviceMode::Secret {
+            self.log("Actions are paused in game mode".into());
+            return;
+        }
+        if let Err(error) = action.validate() {
+            self.log(format!("Invalid action: {error}"));
+            return;
+        }
+        if self.actions.len() >= 256 {
+            self.log("Action queue full (256 pending jobs); new action rejected".into());
+            return;
+        }
+        self.actions.push_back(QueuedAction {
+            event_id,
+            action,
+            steps,
+        });
+        self.start_next_action();
+    }
+
+    fn start_next_action(&mut self) {
+        while self.active_action.is_none() && self.worker_in_flight.is_none() {
+            let next_is_discord = self
+                .actions
+                .front()
+                .is_some_and(|request| request.action.kind == ACTION_DISCORD);
+            if self.discord.as_ref().is_some_and(|client| {
+                client.voice_action_pending() || (next_is_discord && client.voice_pending())
+            }) {
+                break;
             }
-            Err(error) => self.log(format!("Failed to save toggle state: {error}")),
+            let Some(mut request) = self.actions.pop_front() else {
+                break;
+            };
+            if let Some(event_id) = request.event_id {
+                request.action.state = self.store.get(&event_id).state;
+                match request.action.kind.as_str() {
+                    ACTION_DISCORD => {
+                        self.run_discord_action_steps(&event_id, request.action, request.steps)
+                    }
+                    ACTION_TOGGLE => {
+                        self.run_toggle_action_steps(&event_id, request.action, request.steps)
+                    }
+                    _ => self.run_regular_action_steps(request.action, request.steps),
+                }
+            } else {
+                self.run_action(request.action);
+            }
         }
-        let branch = if action.state { action.action_on.clone() } else { action.action_off.clone() };
-        self.run_action_string_async(branch);
-        let image = if action.state { action.image_on } else { action.image_off };
-        if !image.trim().is_empty() { self.send_image(&image); }
     }
 
-    fn run_discord_action(&mut self, event_id: &str, mut action: Action) {
+    fn cancel_actions(&mut self) {
+        self.actions.clear();
+        self.pending_key_one_tap = None;
+        self.completed_key_one_taps.clear();
+        self.active_action = None;
+        if let Some(worker) = &mut self.worker {
+            worker.cancel();
+        }
+        self.display_sequence = self.display_sequence.wrapping_add(1);
+        self.pending_status = None;
+    }
+
+    fn submit_action(
+        &mut self,
+        instructions: Vec<crate::actions::Instruction>,
+        steps: u64,
+        action: Action,
+    ) {
+        if self.worker.is_none() {
+            match ActionWorker::start() {
+                Ok(worker) => self.worker = Some(worker),
+                Err(error) => {
+                    self.log(format!("Cannot start action worker: {error}"));
+                    return;
+                }
+            }
+        }
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        self.action_sequence = self.action_sequence.wrapping_add(1);
+        let sequence = self.action_sequence;
+        let sender = self.sender.clone();
+        let work = Work {
+            instructions,
+            steps,
+            cancellation: worker.token(),
+            notify: Box::new(move |event| {
+                let command = match event {
+                    WorkerEvent::Display(lines) => EngineCommand::ActionDisplay(sequence, lines),
+                    WorkerEvent::Completed(result) => {
+                        EngineCommand::ActionCompleted(sequence, result)
+                    }
+                };
+                let _ = sender.send(command);
+            }),
+        };
+        match worker.submit(work) {
+            Ok(()) => {
+                self.worker_in_flight = Some(sequence);
+                self.active_action = Some((sequence, action));
+            }
+            Err(error) => self.log(error),
+        }
+    }
+
+    fn run_toggle_action_steps(&mut self, event_id: &str, mut action: Action, steps: u64) {
+        let mut branches = Vec::with_capacity(steps as usize);
+        if steps == 1 {
+            match self.store.toggle_state(event_id) {
+                Ok(state) => action.state = state,
+                Err(error) => {
+                    self.log(format!("Failed to save toggle state: {error}"));
+                    return;
+                }
+            }
+        } else {
+            if steps % 2 == 1 {
+                action.state = !action.state;
+            }
+            if let Err(error) = self.store.set(event_id.into(), action.clone()) {
+                self.log(format!("Failed to save toggle state: {error}"));
+                return;
+            }
+        }
+        let first_state = action.state ^ steps.is_multiple_of(2);
+        for step in 0..steps {
+            let state = if step % 2 == 0 {
+                first_state
+            } else {
+                !first_state
+            };
+            branches.push(if state {
+                action.action_on.clone()
+            } else {
+                action.action_off.clone()
+            });
+        }
+        let _ = self.events.send(UiEvent::ToggleState {
+            event_id: event_id.into(),
+            state: action.state,
+        });
+        self.emit_actions();
+        let image = if action.state {
+            action.image_on
+        } else {
+            action.image_off
+        };
+        let completion = Action {
+            display: if image.trim().is_empty() {
+                DISPLAY_NONE
+            } else {
+                DISPLAY_IMAGE
+            }
+            .into(),
+            display_value: image,
+            ..Action::default()
+        };
+        self.run_action_strings_async(branches, completion);
+    }
+
+    fn run_discord_action_steps(&mut self, event_id: &str, action: Action, steps: u64) {
+        let _ = event_id;
         let value = action.value.trim().to_owned();
-        let snapshot = self.discord.as_ref().map(|client| client.voice_settings.clone()).unwrap_or_else(|| json!({}));
-        let fields = discord_voice_fields(&value, &snapshot);
-        if matches!(value.as_str(), "discord-mute" | "discord-deafen" | "discord-agc" | "discord-echo" | "discord-noise" | "discord-qos" | "discord-silence" | "discord-ptt") {
-            let state = discord_toggle_state(&value, &fields).unwrap_or(!action.state);
-            action.state = state;
-            if let Err(error) = self.store.set(event_id.into(), action.clone()) { self.log(format!("Failed to save Discord toggle: {error}")); }
-            let _ = self.events.send(UiEvent::ToggleState { event_id: event_id.into(), state });
-            self.emit_actions();
-            let image = if state { &action.image_on } else { &action.image_off };
-            if !image.trim().is_empty() { self.send_image(image); }
+        let snapshot = self
+            .discord
+            .as_ref()
+            .map(|client| client.voice_settings.clone())
+            .unwrap_or_else(|| json!({}));
+        let known = match value.as_str() {
+            "discord-volume-up" | "discord-volume-down" => snapshot
+                .pointer("/input/volume")
+                .and_then(Value::as_f64)
+                .is_some(),
+            "discord-output-up" | "discord-output-down" => snapshot
+                .pointer("/output/volume")
+                .and_then(Value::as_f64)
+                .is_some(),
+            _ => discord_toggle_state(&value, &snapshot).is_some(),
+        };
+        if !known {
+            self.log("Discord voice settings are unavailable; check the connection and RPC authorization".into());
+            return;
         }
-        if !fields.as_object().is_some_and(serde_json::Map::is_empty) {
-            if let Some(discord) = self.discord.as_mut() {
-                if let Err(error) = discord.set_voice_settings(fields) { self.log(format!("Discord voice action failed: {error}")); }
-            }
+        let fields = discord_voice_fields_for_steps(&value, &snapshot, steps);
+        if fields.as_object().is_some_and(serde_json::Map::is_empty) {
+            return;
         }
+        let result = self
+            .discord
+            .as_mut()
+            .ok_or_else(|| "Discord integration is disabled".to_owned())
+            .and_then(|discord| discord.set_voice_settings(fields));
+        if let Err(error) = result {
+            self.log(format!("Discord voice action failed: {error}"));
+            return;
+        }
+        let display = if action.display == DISPLAY_NONE {
+            Action::default_display_for_kind(&action.kind)
+        } else {
+            &action.display
+        };
+        self.apply_display(display, &action.display_value);
         self.update_presence_activity();
     }
 
-    fn run_regular_action(&mut self, action: Action) {
+    fn run_regular_action_steps(&mut self, action: Action, steps: u64) {
         if action.kind != ACTION_DISABLED && !action.value.trim().is_empty() {
-            self.run_action_async(action.clone());
+            self.run_action_steps_async(action.clone(), steps);
+            return;
         }
-        let display = if action.display == DISPLAY_NONE { Action::default_display_for_kind(&action.kind) } else { &action.display };
+        let display = if action.display == DISPLAY_NONE {
+            Action::default_display_for_kind(&action.kind)
+        } else {
+            &action.display
+        };
         self.apply_display(display, &action.display_value);
     }
 
     fn run_action(&mut self, action: Action) {
-        if !action.enabled() { return; }
+        if !action.enabled() {
+            return;
+        }
         if action.kind == ACTION_DISCORD {
-            let fields = self.discord.as_ref().map(|client| discord_voice_fields(action.value.trim(), &client.voice_settings)).unwrap_or_else(|| json!({}));
-            if let Some(discord) = self.discord.as_mut() {
-                if !fields.as_object().is_some_and(serde_json::Map::is_empty) {
-                    if let Err(error) = discord.set_voice_settings(fields) { self.log(format!("Discord voice action failed: {error}")); }
-                }
-            }
+            self.run_discord_action_steps("", action, 1);
         } else {
             self.run_action_async(action.clone());
         }
-        let display = if action.display == DISPLAY_NONE { Action::default_display_for_kind(&action.kind) } else { &action.display };
-        self.apply_display(display, &action.display_value);
     }
 
-    fn run_action_async(&self, action: Action) {
-        let sender = self.sender.clone();
-        let events = self.events.clone();
-        thread::spawn(move || {
-            let result = ActionRunner::run(&action, &mut |lines| { let _ = sender.send(EngineCommand::SendText(lines)); });
-            if let Err(error) = result { let _ = events.send(UiEvent::Log(format!("ACTION ERROR: {error}"))); }
-        });
+    fn run_action_async(&mut self, action: Action) {
+        self.run_action_steps_async(action, 1);
     }
 
-    fn run_action_string_async(&self, action: String) {
-        let sender = self.sender.clone();
-        let events = self.events.clone();
-        thread::spawn(move || {
-            let result = ActionRunner::run_string_action(&action, &mut |lines| { let _ = sender.send(EngineCommand::SendText(lines)); });
-            if let Err(error) = result { let _ = events.send(UiEvent::Log(format!("ACTION ERROR: {error}"))); }
-        });
+    fn run_action_steps_async(&mut self, action: Action, steps: u64) {
+        match ActionRunner::compile(&action) {
+            Ok(instructions) => self.submit_action(instructions, steps, action),
+            Err(error) => self.log(format!("Invalid action: {error}")),
+        }
+    }
+
+    fn run_action_strings_async(&mut self, actions: Vec<String>, completion: Action) {
+        let instructions = actions
+            .iter()
+            .map(|action| ActionRunner::compile_string(action))
+            .collect::<Result<Vec<_>, _>>();
+        match instructions {
+            Ok(instructions) => {
+                self.submit_action(instructions.into_iter().flatten().collect(), 1, completion)
+            }
+            Err(error) => self.log(format!("Invalid toggle action: {error}")),
+        }
     }
 
     fn apply_display(&mut self, display: &str, value: &str) {
@@ -454,21 +1204,41 @@ impl EngineActor {
     }
 
     fn send_system_status(&mut self, kind: &str) {
+        self.display_sequence = self.display_sequence.wrapping_add(1);
+        if self.status_in_flight {
+            self.pending_status = Some((self.display_sequence, kind.into()));
+        } else {
+            self.start_system_status(self.display_sequence, kind.into());
+        }
+    }
+
+    fn start_system_status(&mut self, sequence: u64, kind: String) {
+        self.status_in_flight = true;
         let sender = self.sender.clone();
         let is_media = kind == DISPLAY_MEDIA;
-        thread::spawn(move || {
-            if is_media { thread::sleep(Duration::from_millis(300)); }
-            let lines = if is_media {
-                system::media_display_lines(&system::media_status())
-            } else {
-                system::volume_display_lines(&system::volume_status())
-            };
-            let _ = sender.send(EngineCommand::SystemStatusReady(lines));
-        });
+        match thread::Builder::new()
+            .name("keycorusted-status".into())
+            .spawn(move || {
+                if is_media {
+                    thread::sleep(Duration::from_millis(300));
+                }
+                let lines = if is_media {
+                    system::media_display_lines(&system::media_status())
+                } else {
+                    system::volume_display_lines(&system::volume_status())
+                };
+                let _ = sender.send(EngineCommand::SystemStatusReady(sequence, lines));
+            }) {
+            Ok(worker) => self.status_thread = Some(worker),
+            Err(error) => {
+                self.status_in_flight = false;
+                self.log(format!("Cannot start status worker: {error}"));
+            }
+        }
     }
 
     fn complete_system_status(&mut self, lines: Vec<String>) {
-        let lines = if lines.is_empty() { vec![String::new()] } else { lines };
+        let lines = self.render_display_lines(lines);
         let _ = self.events.send(UiEvent::DisplayLines(lines.clone()));
         let _ = self.send_json(&protocol::build_display_text(&lines, true));
         self.arm_splash_timer();
@@ -477,8 +1247,13 @@ impl EngineActor {
     }
 
     fn display_from_action(&mut self, lines: Vec<String>) {
+        self.display_sequence = self.display_sequence.wrapping_add(1);
         let lines = self.render_display_lines(lines);
-        let lines = if lines.is_empty() { vec![String::new()] } else { lines };
+        let lines = if lines.is_empty() {
+            vec![String::new()]
+        } else {
+            lines
+        };
         if self.port.is_some() {
             let _ = self.send_json(&protocol::build_display_text(&lines, true));
         }
@@ -487,8 +1262,13 @@ impl EngineActor {
     }
 
     fn send_text(&mut self, lines: Vec<String>) {
+        self.display_sequence = self.display_sequence.wrapping_add(1);
         let lines = self.render_display_lines(lines);
-        let lines = if lines.is_empty() { vec![String::new()] } else { lines };
+        let lines = if lines.is_empty() {
+            vec![String::new()]
+        } else {
+            lines
+        };
         if self.send_json(&protocol::build_display_text(&lines, true)) {
             let _ = self.events.send(UiEvent::DisplayLines(lines));
             self.arm_splash_timer();
@@ -496,61 +1276,135 @@ impl EngineActor {
     }
 
     fn send_image(&mut self, path: &str) {
-        if path.trim().is_empty() { return; }
-        match image::open(path).map_err(|error| error.to_string()).and_then(|image| splash::image_to_oled_buffer(&image, true)) {
+        if path.trim().is_empty() {
+            return;
+        }
+        match splash::open_image(path).and_then(|image| splash::image_to_oled_buffer(&image, true))
+        {
             Ok(buffer) => self.send_buffer(buffer),
             Err(error) => self.log(format!("Failed to load display image: {error}")),
         }
     }
 
     fn send_buffer(&mut self, buffer: Vec<u8>) {
-        if let Ok(message) = protocol::build_display_image(&buffer) {
-            if self.send_json(&message) {
-                let _ = self.events.send(UiEvent::DisplayBuffer(buffer));
-                self.arm_splash_timer();
-            }
+        self.display_sequence = self.display_sequence.wrapping_add(1);
+        if self
+            .device_info
+            .as_ref()
+            .is_some_and(|info| info.has_display_geometry() && !info.has_supported_display())
+        {
+            self.log(
+                "Image update skipped: this app supports a 128x32 OLED (512-byte buffer)".into(),
+            );
+            return;
+        }
+        if let Ok(message) = protocol::build_display_image(&buffer)
+            && self.send_json(&message)
+        {
+            let _ = self.events.send(UiEvent::DisplayBuffer(buffer));
+            self.arm_splash_timer();
         }
     }
 
     fn send_splash(&mut self) {
+        if self.device_mode == DeviceMode::Secret {
+            return;
+        }
+        self.display_sequence = self.display_sequence.wrapping_add(1);
         let buffer = match self.splash_config.mode.as_str() {
-            SPLASH_MODE_STATIC => splash::load_buffer(&self.data_dir.join("splash.bin")),
-            SPLASH_MODE_CLOCK => Some(splash::clock_buffer(&splash::time_info())),
-            SPLASH_MODE_TEXT => Some(splash::text_buffer(&splash::clock_lines(&splash::time_info()), self.splash_config.font_size, &self.splash_config.alignment, self.splash_config.line_spacing)),
-            SPLASH_MODE_CUSTOM => Some(splash::text_buffer(&splash::render_template(&self.splash_config.template, &splash::time_info()), self.splash_config.font_size, &self.splash_config.alignment, self.splash_config.line_spacing)),
-            _ => None,
+            SPLASH_MODE_STATIC => Ok(splash::load_buffer(&self.data_dir.join("splash.bin"))),
+            SPLASH_MODE_CLOCK => splash::clock_buffer(&splash::time_info()).map(Some),
+            SPLASH_MODE_TEXT => splash::text_buffer(
+                &splash::clock_lines(&splash::time_info()),
+                self.splash_config.font_size,
+                &self.splash_config.alignment,
+                self.splash_config.line_spacing,
+            )
+            .map(Some),
+            SPLASH_MODE_CUSTOM => splash::text_buffer(
+                &splash::render_template(&self.splash_config.template, &splash::time_info()),
+                self.splash_config.font_size,
+                &self.splash_config.alignment,
+                self.splash_config.line_spacing,
+            )
+            .map(Some),
+            _ => Ok(None),
+        };
+        let buffer = match buffer {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                self.log(error);
+                return;
+            }
         };
         if let Some(buffer) = buffer {
             let _ = self.events.send(UiEvent::DisplayBuffer(buffer.clone()));
-            if let Ok(message) = protocol::build_display_image(&buffer) { let _ = self.send_json(&message); }
+            if let Ok(message) = protocol::build_display_image(&buffer) {
+                let _ = self.send_json(&message);
+            }
         }
     }
 
     fn render_display_lines(&self, lines: Vec<String>) -> Vec<String> {
-        let needs_volume = lines.iter().any(|line| line.contains("{volume}") || line.contains("{mute}"));
+        let needs_volume = lines
+            .iter()
+            .any(|line| line.contains("{volume}") || line.contains("{mute}"));
         let volume = needs_volume.then(system::volume_status);
-        lines.into_iter().map(|mut line| {
-            if let Some(status) = &volume {
-                if status.available {
-                    line = line.replace("{volume}", &status.level.to_string()).replace("{mute}", if status.muted { "MUTE" } else { "" });
-                } else {
-                    line = line.replace("{volume}", "?").replace("{mute}", "");
+        let rendered = lines
+            .into_iter()
+            .map(|mut line| {
+                if let Some(status) = &volume {
+                    if status.available {
+                        line = line
+                            .replace("{volume}", &status.level.to_string())
+                            .replace("{mute}", if status.muted { "MUTE" } else { "" });
+                    } else {
+                        line = line.replace("{volume}", "?").replace("{mute}", "");
+                    }
                 }
-            }
-            line
-        }).collect()
+                line
+            })
+            .collect::<Vec<_>>();
+        protocol::normalize_display_text(&rendered)
     }
 
     fn send_json(&mut self, message: &Value) -> bool {
-        let Some(port) = self.port.as_mut() else { return false; };
-        if let Err(error) = port.write_all(&protocol::encode_command(message)).and_then(|()| port.flush()) {
-            self.log(format!("Serial write failed: {error}"));
+        if self.device_mode == DeviceMode::Secret {
+            return false;
+        }
+        if message["type"] == "display" {
+            if !self.device_responding || self.port.is_none() {
+                return false;
+            }
+            if self.display_pending {
+                self.next_display = Some(message.clone());
+                return true;
+            }
+        }
+        let sent = self.write_json(message);
+        if sent && message["type"] == "display" {
+            self.display_pending = true;
+            self.display_deadline = Some(Instant::now() + Duration::from_secs(5));
+        }
+        sent
+    }
+
+    fn write_json(&mut self, message: &Value) -> bool {
+        let Some(port) = self.port.as_mut() else {
+            return false;
+        };
+        if let Err(error) = port.write_all(&protocol::encode_command(message)) {
+            self.connection_failed(format!("Serial write failed: {error}"));
             false
-        } else { true }
+        } else {
+            true
+        }
     }
 
     fn arm_splash_timer(&mut self) {
-        self.next_splash = Some(Instant::now() + Duration::from_secs_f64(self.splash_config.idle_timeout.max(0.2)));
+        self.next_splash = Some(
+            Instant::now() + Duration::from_secs_f64(self.splash_config.idle_timeout.max(0.2)),
+        );
     }
 
     fn exit_splash_mode(&mut self) {
@@ -559,25 +1413,68 @@ impl EngineActor {
     }
 
     fn tick_timers(&mut self) {
-        if self.port.is_some() && Instant::now() >= self.next_ping {
+        self.flush_key_one_tap();
+        if self
+            .display_deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            self.reset_display_session();
+            self.log("Display acknowledgement timed out; pending update discarded".into());
+        }
+        if !self.display_pending
+            && let Some(message) = self.next_display.take()
+        {
+            self.send_json(&message);
+        }
+        if self.port.is_some()
+            && self.device_mode == DeviceMode::Normal
+            && Instant::now() >= self.next_ping
+        {
             let _ = self.send_json(&protocol::build_ping());
-            self.next_ping = Instant::now() + Duration::from_millis(50);
-            let busy = self.last_rx.elapsed() > Duration::from_millis(2500);
-            self.dev_busy = busy;
+            let responding =
+                self.last_rx.elapsed() <= Duration::from_secs(5) && self.device_responding;
+            if responding != self.device_responding {
+                self.device_responding = responding;
+                self.cancel_actions();
+                self.reset_display_session();
+                self.publish_device_status();
+            }
+            self.probe_delay = if self.device_responding {
+                Duration::from_secs(1)
+            } else {
+                (self.probe_delay * 2).min(Duration::from_secs(30))
+            };
+            self.next_ping = Instant::now() + self.probe_delay;
         }
         if self.reconnect_at.is_some_and(|at| Instant::now() >= at) {
             self.reconnect_at = None;
             if self.auto_reconnect {
-                self.log(format!("Retry connecting to {}...", self.last_port.as_deref().unwrap_or("")));
-                self.connect(self.last_port.clone());
+                self.log(format!(
+                    "Retry connecting to {}...",
+                    self.last_port.as_deref().unwrap_or("")
+                ));
+                let port = serialport::available_ports()
+                    .ok()
+                    .and_then(|ports| {
+                        self.last_port
+                            .clone()
+                            .filter(|last| ports.iter().any(|port| &port.port_name == last))
+                    })
+                    .or_else(Self::autodetect_port)
+                    .or_else(|| self.last_port.clone());
+                self.connect(port);
             }
         }
         if self.next_splash.is_some_and(|at| Instant::now() >= at) {
             self.next_splash = None;
             self.in_splash_mode = true;
-            self.send_splash();
+            if self.device_responding {
+                self.send_splash();
+            }
             if self.splash_config.mode != SPLASH_MODE_STATIC {
-                self.next_splash = Some(Instant::now() + Duration::from_secs_f64(self.splash_config.interval.max(0.2)));
+                self.next_splash = Some(
+                    Instant::now() + Duration::from_secs_f64(self.splash_config.interval.max(0.2)),
+                );
             }
         }
     }
@@ -586,7 +1483,11 @@ impl EngineActor {
         self.presence_settings = settings;
         let client_id = self.presence_settings.client_id.trim();
         if self.presence_settings.enabled && !client_id.is_empty() {
-            if self.discord.as_ref().is_none_or(|client| client.client_id != client_id) {
+            if self
+                .discord
+                .as_ref()
+                .is_none_or(|client| client.client_id != client_id)
+            {
                 self.discord = Some(DiscordSession::new(client_id.to_owned()));
                 self.log("Discord presence started".into());
             }
@@ -597,9 +1498,13 @@ impl EngineActor {
     }
 
     fn tick_discord(&mut self) {
-        let Some(client) = self.discord.as_mut() else { return; };
+        let Some(client) = self.discord.as_mut() else {
+            return;
+        };
         let (updates, error) = client.tick();
-        if let Some(error) = error { self.log(format!("Discord IPC: {error}")); }
+        if let Some(error) = error {
+            self.log(format!("Discord IPC: {error}"));
+        }
         for update in updates {
             self.sync_discord_toggle_states(&update.settings);
             self.update_presence_activity();
@@ -608,49 +1513,246 @@ impl EngineActor {
 
     fn sync_discord_toggle_states(&mut self, settings: &Value) {
         let mut changed = false;
+        let mut image = None;
         let ids = self.store.actions.keys().cloned().collect::<Vec<_>>();
         for event_id in ids {
-            let Some(action) = self.store.actions.get_mut(&event_id) else { continue; };
+            let Some(action) = self.store.actions.get_mut(&event_id) else {
+                continue;
+            };
             let value = action.value.trim();
-            if action.kind != ACTION_DISCORD || !matches!(value, "discord-mute" | "discord-deafen" | "discord-agc" | "discord-echo" | "discord-noise" | "discord-qos" | "discord-silence" | "discord-ptt") { continue; }
-            let Some(state) = discord_toggle_state(value, settings) else { continue; };
+            if action.kind != ACTION_DISCORD
+                || !matches!(
+                    value,
+                    "discord-mute"
+                        | "discord-deafen"
+                        | "discord-agc"
+                        | "discord-echo"
+                        | "discord-noise"
+                        | "discord-qos"
+                        | "discord-silence"
+                        | "discord-ptt"
+                )
+            {
+                continue;
+            }
+            let Some(state) = discord_toggle_state(value, settings) else {
+                continue;
+            };
             if action.state != state {
                 action.state = state;
-                let _ = self.events.send(UiEvent::ToggleState { event_id: event_id.clone(), state });
+                let selected = if state {
+                    &action.image_on
+                } else {
+                    &action.image_off
+                };
+                if !selected.trim().is_empty() {
+                    image = Some(selected.clone());
+                }
+                let _ = self.events.send(UiEvent::ToggleState {
+                    event_id: event_id.clone(),
+                    state,
+                });
                 changed = true;
             }
         }
         if changed {
-            if let Err(error) = self.store.save() { self.log(format!("Failed to save Discord state: {error}")); }
+            if let Err(error) = self.store.save() {
+                self.log(format!("Failed to save Discord state: {error}"));
+            }
             self.emit_actions();
             self.update_presence_activity();
+        }
+        if let Some(image) = image {
+            self.send_image(&image);
         }
     }
 
     fn update_presence_activity(&mut self) {
-        let Some(client) = self.discord.as_mut() else { return; };
+        let Some(client) = self.discord.as_mut() else {
+            return;
+        };
         let mut parts = Vec::new();
         if self.presence_settings.show_toggles {
-            let mute = client.voice_settings.pointer("/mute").and_then(Value::as_bool).unwrap_or(false);
-            let deaf = client.voice_settings.pointer("/deaf").and_then(Value::as_bool).unwrap_or(false);
+            let mute = client
+                .voice_settings
+                .pointer("/mute")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let deaf = client
+                .voice_settings
+                .pointer("/deaf")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let mut flags = Vec::new();
-            if mute { flags.push("MUTED"); }
-            if deaf { flags.push("DEAFENED"); }
-            if !flags.is_empty() { parts.push(flags.join(" · ")); }
+            if mute {
+                flags.push("MUTED");
+            }
+            if deaf {
+                flags.push("DEAFENED");
+            }
+            if !flags.is_empty() {
+                parts.push(flags.join(" · "));
+            }
         }
-        if !self.last_status_line.is_empty() && (self.presence_settings.show_volume || self.presence_settings.show_media) {
+        if !self.last_status_line.is_empty()
+            && (self.presence_settings.show_volume || self.presence_settings.show_media)
+        {
             parts.push(self.last_status_line.clone());
         }
         let state = parts.join("  |  ");
-        let mut activity = json!({"details":"Pico Keypad", "timestamps":{"start":self.session_start}});
-        if !state.is_empty() { activity["state"] = json!(state.chars().take(128).collect::<String>()); }
+        let mut activity =
+            json!({"details":"Pico Keypad", "timestamps":{"start":self.session_start}});
+        if !state.is_empty() {
+            activity["state"] = json!(state.chars().take(128).collect::<String>());
+        }
         client.set_activity(Some(activity));
     }
 
     fn clear_presence_activity(&mut self) {
-        if let Some(client) = self.discord.as_mut() { client.set_activity(None); }
+        if let Some(client) = self.discord.as_mut() {
+            client.set_activity(None);
+        }
     }
 
-    fn emit_actions(&self) { let _ = self.events.send(UiEvent::Actions(self.store.actions.clone())); }
-    fn log(&self, text: String) { let _ = self.events.send(UiEvent::Log(text)); }
+    fn emit_actions(&self) {
+        let _ = self
+            .events
+            .send(UiEvent::Actions(self.store.actions.clone()));
+    }
+    fn operation_result(&self, operation: String, result: Result<(), String>) {
+        let _ = self
+            .events
+            .send(UiEvent::OperationResult { operation, result });
+    }
+    fn log(&self, text: String) {
+        let _ = self.events.send(UiEvent::Log(text));
+    }
+}
+
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod reliability_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    static NEXT_TEST_DIRECTORY: AtomicU64 = AtomicU64::new(0);
+
+    fn actor_fixture() -> (EngineActor, crate::events::UiEventReceiver, PathBuf) {
+        let directory = std::env::temp_dir().join(format!(
+            "keycorusted-engine-test-{}-{}",
+            std::process::id(),
+            NEXT_TEST_DIRECTORY.fetch_add(1, Ordering::Relaxed),
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let (command_sender, command_receiver) = mpsc::channel();
+        let (event_sender, event_receiver) = crate::events::channel();
+        let actor = EngineActor::new(
+            command_receiver,
+            command_sender,
+            event_sender,
+            directory.clone(),
+            directory.join("actions.json"),
+            None,
+        );
+        (actor, event_receiver, directory)
+    }
+
+    fn toggle_action() -> Action {
+        Action {
+            kind: ACTION_TOGGLE.into(),
+            action_on: "clear_display".into(),
+            action_off: "clear_display".into(),
+            ..Action::default()
+        }
+    }
+
+    #[test]
+    fn key_one_tap_actions_wait_for_release_and_are_cancelled_in_game_mode() {
+        let (mut actor, events, directory) = actor_fixture();
+        actor.port_name = Some("COM5".into());
+        actor
+            .store
+            .actions
+            .insert("key:1:down".into(), toggle_action());
+        actor
+            .store
+            .actions
+            .insert("key:1:up".into(), toggle_action());
+
+        actor.handle_message(json!({"type":"key", "key":1, "event":"down"}));
+        actor.handle_message(json!({"type":"key", "key":1, "event":"up"}));
+        assert!(
+            actor
+                .pending_key_one_tap
+                .as_ref()
+                .is_some_and(|pending| pending.down.is_some() && pending.up.is_some())
+        );
+        assert!(!actor.store.get("key:1:down").state);
+
+        actor.handle_message(json!({"type":"mode", "state":"secret"}));
+        assert_eq!(actor.device_mode, DeviceMode::Secret);
+        assert!(actor.pending_key_one_tap.is_none());
+        assert!(!actor.store.get("key:1:down").state);
+        assert!(!actor.send_json(&protocol::build_ping()));
+        assert!(events.try_iter().any(|event| matches!(event, UiEvent::Status { connected: true, text, .. } if text.contains("game mode"))));
+        drop(actor);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn encoder_delta_repeats_toggle_action_steps() {
+        let (mut actor, _events, directory) = actor_fixture();
+        actor
+            .store
+            .actions
+            .insert("encoder:cw".into(), toggle_action());
+        actor
+            .store
+            .actions
+            .insert("encoder:ccw".into(), toggle_action());
+
+        actor.run_event_action_steps(&json!({"type":"encoder", "event":"turn", "delta":3}), 3);
+        assert!(actor.store.get("encoder:cw").state);
+        actor.run_event_action_steps(&json!({"type":"encoder", "event":"turn", "delta":-2}), 2);
+        assert!(actor.store.get("encoder:cw").state);
+        assert!(!actor.store.get("encoder:ccw").state);
+        drop(actor);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn display_acknowledgements_and_errors_update_device_readiness() {
+        let (mut actor, events, directory) = actor_fixture();
+        actor.port_name = Some("COM5".into());
+        actor.device_responding = true;
+        actor.handle_message(json!({
+            "type":"hello", "device":"pico-keypad", "protocol":1,
+            "display":{"ready":false,"width":128,"height":32,"buffer_bytes":512,"error":"not found"},
+            "matrix":{"rows":3,"cols":4,"row_pins":[18,17,16],"col_pins":[22,21,20,19]},
+            "encoder":{"a_pin":26,"b_pin":27,"button_pin":28}
+        }));
+        actor.handle_message(
+            json!({"type":"ack", "command":"display", "result":{"mode":"image","bytes":512}}),
+        );
+        assert_eq!(
+            actor.device_info.as_ref().unwrap().display_ready,
+            Some(true)
+        );
+        actor.handle_message(
+            json!({"type":"error", "where":"display", "message":"I2C write failed"}),
+        );
+        let info = actor.device_info.as_ref().unwrap();
+        assert_eq!(info.display_ready, Some(false));
+        assert_eq!(info.display_error.as_deref(), Some("I2C write failed"));
+        assert!(events.try_iter().any(|event| matches!(event, UiEvent::DeviceInfo(Some(info)) if info.display_error.as_deref() == Some("I2C write failed"))));
+        drop(actor);
+        fs::remove_dir_all(directory).unwrap();
+    }
 }

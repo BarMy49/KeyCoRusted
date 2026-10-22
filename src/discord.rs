@@ -1,10 +1,34 @@
-use std::{collections::HashMap, fs::OpenOptions, io::{Read, Write}, path::PathBuf, time::Instant};
+use std::{
+    collections::HashMap,
+    fs::OpenOptions,
+    io::{Read, Write},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug)]
 pub struct VoiceUpdate {
     pub settings: Value,
+}
+
+fn decode_frames(buffer: &mut Vec<u8>) -> Result<Vec<(u32, Vec<u8>)>, String> {
+    let mut frames = Vec::new();
+    while buffer.len() >= 8 {
+        let opcode = u32::from_le_bytes(buffer[..4].try_into().map_err(|_| "Invalid IPC header")?);
+        let length =
+            u32::from_le_bytes(buffer[4..8].try_into().map_err(|_| "Invalid IPC header")?) as usize;
+        if length > 1_048_576 {
+            return Err("Discord IPC frame exceeded 1 MiB".into());
+        }
+        if buffer.len() < length + 8 {
+            break;
+        }
+        frames.push((opcode, buffer[8..8 + length].to_vec()));
+        buffer.drain(..8 + length);
+    }
+    Ok(frames)
 }
 
 #[cfg(windows)]
@@ -17,7 +41,7 @@ pub struct DiscordIpc {
 impl DiscordIpc {
     pub fn connect(client_id: &str) -> Result<Self, String> {
         use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-        use windows::Win32::System::Pipes::{SetNamedPipeHandleState, PIPE_NOWAIT};
+        use windows::Win32::System::Pipes::{PIPE_NOWAIT, SetNamedPipeHandleState};
 
         let mut last_error = String::from("Discord IPC pipe not found");
         for pipe_index in 0..10 {
@@ -25,9 +49,14 @@ impl DiscordIpc {
             match OpenOptions::new().access_mode(0x3).open(path) {
                 Ok(pipe) => {
                     let mode = PIPE_NOWAIT;
-                    let handle = windows::Win32::Foundation::HANDLE(pipe.as_raw_handle() as *mut std::ffi::c_void);
-                    let _ = unsafe { SetNamedPipeHandleState(handle, Some(&mode), None, None) };
-                    let mut client = Self { pipe, receive_buffer: Vec::new() };
+                    let handle = windows::Win32::Foundation::HANDLE(pipe.as_raw_handle());
+                    unsafe { SetNamedPipeHandleState(handle, Some(&mode), None, None) }.map_err(
+                        |error| format!("Cannot configure nonblocking Discord IPC: {error}"),
+                    )?;
+                    let mut client = Self {
+                        pipe,
+                        receive_buffer: Vec::new(),
+                    };
                     client.send_frame(0, &json!({"v": 1, "client_id": client_id}))?;
                     return Ok(client);
                 }
@@ -43,29 +72,39 @@ impl DiscordIpc {
 
     fn send_frame(&mut self, opcode: u32, payload: &Value) -> Result<(), String> {
         let body = serde_json::to_vec(payload).map_err(|error| error.to_string())?;
-        self.pipe.write_all(&opcode.to_le_bytes()).map_err(|error| error.to_string())?;
-        self.pipe.write_all(&(body.len() as u32).to_le_bytes()).map_err(|error| error.to_string())?;
-        self.pipe.write_all(&body).map_err(|error| error.to_string())?;
-        self.pipe.flush().map_err(|error| error.to_string())
+        self.send_bytes(opcode, &body)
+    }
+
+    fn send_bytes(&mut self, opcode: u32, body: &[u8]) -> Result<(), String> {
+        let mut bytes = opcode.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(body);
+        self.pipe
+            .write_all(&bytes)
+            .map_err(|error| error.to_string())
     }
 
     pub fn read_available(&mut self) -> Result<Vec<Value>, String> {
         let mut chunk = [0u8; 4096];
         match self.pipe.read(&mut chunk) {
+            Ok(0) => return Err("Discord IPC closed".into()),
             Ok(count) => self.receive_buffer.extend_from_slice(&chunk[..count]),
-            Err(error) if matches!(error.raw_os_error(), Some(232 | 109 | 536)) => {}
+            Err(error) if error.raw_os_error() == Some(232) => {}
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(error) => return Err(error.to_string()),
         }
         let mut frames = Vec::new();
-        loop {
-            if self.receive_buffer.len() < 8 { break; }
-            let body_length = u32::from_le_bytes(self.receive_buffer[4..8].try_into().unwrap()) as usize;
-            if body_length > 1_048_576 { return Err("Discord IPC frame exceeded 1 MiB".into()); }
-            if self.receive_buffer.len() < body_length + 8 { break; }
-            let body = self.receive_buffer[8..8 + body_length].to_vec();
-            self.receive_buffer.drain(..8 + body_length);
-            if let Ok(value) = serde_json::from_slice(&body) { frames.push(value); }
+        for (opcode, body) in decode_frames(&mut self.receive_buffer)? {
+            match opcode {
+                1 => frames.push(
+                    serde_json::from_slice(&body)
+                        .map_err(|error| format!("Malformed Discord IPC JSON: {error}"))?,
+                ),
+                2 => return Err("Discord closed the IPC session".into()),
+                3 => self.send_bytes(4, &body)?,
+                4 => {}
+                _ => return Err(format!("Unknown Discord IPC opcode: {opcode}")),
+            }
         }
         Ok(frames)
     }
@@ -76,9 +115,15 @@ pub struct DiscordIpc;
 
 #[cfg(not(windows))]
 impl DiscordIpc {
-    pub fn connect(_: &str) -> Result<Self, String> { Err("Discord voice settings require Windows".into()) }
-    pub fn send_command(&mut self, _: &Value) -> Result<(), String> { Err("Discord IPC is unavailable".into()) }
-    pub fn read_available(&mut self) -> Result<Vec<Value>, String> { Ok(Vec::new()) }
+    pub fn connect(_: &str) -> Result<Self, String> {
+        Err("Discord voice settings require Windows".into())
+    }
+    pub fn send_command(&mut self, _: &Value) -> Result<(), String> {
+        Err("Discord IPC is unavailable".into())
+    }
+    pub fn read_available(&mut self) -> Result<Vec<Value>, String> {
+        Ok(Vec::new())
+    }
 }
 
 pub struct DiscordSession {
@@ -90,9 +135,11 @@ pub struct DiscordSession {
     last_activity_sent: Instant,
     activity_dirty: bool,
     activity: Option<Value>,
-    pending: HashMap<String, (String, u64)>,
+    pending: HashMap<String, (String, u64, Instant)>,
     event_sequence: u64,
     voice_event_sequence: u64,
+    handshake_deadline: Option<Instant>,
+    last_error: Option<String>,
 }
 
 impl DiscordSession {
@@ -109,6 +156,8 @@ impl DiscordSession {
             pending: HashMap::new(),
             event_sequence: 0,
             voice_event_sequence: 0,
+            handshake_deadline: None,
+            last_error: None,
         }
     }
 
@@ -120,16 +169,24 @@ impl DiscordSession {
     pub fn tick(&mut self) -> (Vec<VoiceUpdate>, Option<String>) {
         let mut updates = Vec::new();
         let mut error = None;
+        if self
+            .handshake_deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+            || self
+                .pending
+                .values()
+                .any(|(_, _, sent)| sent.elapsed() >= Duration::from_secs(5))
+        {
+            self.reset();
+            error = Some("Discord request timed out".into());
+        }
         if self.pipe.is_none() && Instant::now() >= self.next_retry {
             match DiscordIpc::connect(&self.client_id) {
                 Ok(pipe) => {
                     self.pipe = Some(pipe);
-                    self.connected = true;
-                    let nonce = self.nonce();
-                    self.pending.insert(nonce.clone(), ("GET_VOICE_SETTINGS".into(), self.voice_event_sequence));
-                    if let Some(pipe) = self.pipe.as_mut() {
-                        let _ = pipe.send_command(&json!({"cmd":"GET_VOICE_SETTINGS","nonce":nonce}));
-                    }
+                    self.connected = false;
+                    self.handshake_deadline = Some(Instant::now() + Duration::from_secs(5));
+                    self.activity_dirty = true;
                 }
                 Err(message) => {
                     error = Some(message);
@@ -137,71 +194,171 @@ impl DiscordSession {
                 }
             }
         }
-        let Some(pipe) = self.pipe.as_mut() else { return (updates, error); };
+        let Some(pipe) = self.pipe.as_mut() else {
+            return (updates, error);
+        };
         match pipe.read_available() {
             Ok(frames) => {
-                for frame in frames { self.handle_frame(frame, &mut updates); }
+                for frame in frames {
+                    self.handle_frame(frame, &mut updates);
+                }
             }
             Err(message) => {
-                self.pipe = None;
-                self.connected = false;
-                self.next_retry = Instant::now() + std::time::Duration::from_secs(5);
+                self.reset();
                 error = Some(message);
             }
         }
-        if self.activity_dirty && self.last_activity_sent.elapsed() >= std::time::Duration::from_secs(2) {
-            let payload = json!({"cmd":"SET_ACTIVITY", "args":{"pid":std::process::id(), "activity":self.activity}});
-            if let Some(pipe) = self.pipe.as_mut() {
-                if let Err(message) = pipe.send_command(&payload) {
-                    self.pipe = None;
-                    self.connected = false;
-                    self.next_retry = Instant::now() + std::time::Duration::from_secs(5);
-                    error = Some(message);
-                } else {
-                    self.activity_dirty = false;
-                    self.last_activity_sent = Instant::now();
-                }
+        if self.connected
+            && self.activity_dirty
+            && self.last_activity_sent.elapsed() >= Duration::from_secs(2)
+        {
+            let payload = json!({"pid":std::process::id(), "activity":self.activity});
+            if let Err(message) = self.request("SET_ACTIVITY", payload) {
+                error = Some(message);
+            } else {
+                self.activity_dirty = false;
+                self.last_activity_sent = Instant::now();
             }
         }
-        (updates, error)
+        (updates, error.or_else(|| self.last_error.take()))
     }
 
     pub fn set_voice_settings(&mut self, fields: Value) -> Result<(), String> {
-        if self.pipe.is_none() { return Err("Discord is not connected".into()); }
+        if !self.connected {
+            return Err("Discord is not ready".into());
+        }
+        if self.voice_pending() {
+            return Err("Discord voice request is still pending".into());
+        }
+        if self
+            .voice_settings
+            .as_object()
+            .is_none_or(|settings| settings.is_empty())
+        {
+            return Err("Discord voice settings unavailable; check RPC authorization".into());
+        }
+        self.request("SET_VOICE_SETTINGS", fields)
+    }
+
+    pub fn voice_pending(&self) -> bool {
+        self.pending.values().any(|(command, _, _)| {
+            matches!(
+                command.as_str(),
+                "GET_VOICE_SETTINGS" | "SET_VOICE_SETTINGS"
+            )
+        })
+    }
+
+    pub fn voice_action_pending(&self) -> bool {
+        self.pending
+            .values()
+            .any(|(command, _, _)| command == "SET_VOICE_SETTINGS")
+    }
+
+    fn request(&mut self, command: &str, args: Value) -> Result<(), String> {
+        if self.pipe.is_none() {
+            return Err("Discord is not connected".into());
+        }
+        if self.pending.len() >= 64 {
+            return Err("Too many pending Discord requests".into());
+        }
         let nonce = self.nonce();
-        self.pending.insert(nonce.clone(), ("SET_VOICE_SETTINGS".into(), self.voice_event_sequence));
-        let pipe = self.pipe.as_mut().ok_or_else(|| "Discord is not connected".to_owned())?;
-        if let Err(error) = pipe.send_command(&json!({"cmd":"SET_VOICE_SETTINGS", "args":fields, "nonce":nonce})) {
-            self.pending.remove(&nonce);
+        self.pending.insert(
+            nonce.clone(),
+            (command.into(), self.voice_event_sequence, Instant::now()),
+        );
+        let pipe = self
+            .pipe
+            .as_mut()
+            .ok_or_else(|| "Discord is not connected".to_owned())?;
+        if let Err(error) = pipe.send_command(&json!({"cmd":command, "args":args, "nonce":nonce})) {
+            self.reset();
             return Err(error);
         }
         Ok(())
     }
 
+    fn reset(&mut self) {
+        self.pipe = None;
+        self.connected = false;
+        self.handshake_deadline = None;
+        self.pending.clear();
+        self.voice_settings = json!({});
+        self.activity_dirty = true;
+        self.next_retry = Instant::now() + Duration::from_secs(5);
+    }
+
     fn nonce(&mut self) -> String {
-        self.event_sequence += 1;
+        self.event_sequence = self.event_sequence.wrapping_add(1);
         format!("keycorusted-{}-{}", std::process::id(), self.event_sequence)
     }
 
     fn handle_frame(&mut self, frame: Value, updates: &mut Vec<VoiceUpdate>) {
-        let nonce = frame.get("nonce").and_then(Value::as_str).unwrap_or("");
-        if !nonce.is_empty() {
-            let data = frame.get("data").cloned().unwrap_or_else(|| json!({}));
-            let pending = self.pending.remove(nonce);
-            if pending.is_some_and(|(command, sequence)| {
-                matches!(command.as_str(), "GET_VOICE_SETTINGS" | "SET_VOICE_SETTINGS")
-                    && sequence >= self.voice_event_sequence
-            }) && (data.get("mute").is_some() || data.get("input").is_some()) {
-                self.voice_settings = data.clone();
-                updates.push(VoiceUpdate { settings: data });
+        if frame["evt"] == "READY" {
+            self.connected = true;
+            self.handshake_deadline = None;
+            if let Err(error) = self.request("GET_VOICE_SETTINGS", json!({})) {
+                self.last_error = Some(error);
+            }
+            let nonce = self.nonce();
+            if let Some(pipe) = &mut self.pipe {
+                let result = pipe.send_command(
+                    &json!({"cmd":"SUBSCRIBE", "evt":"VOICE_SETTINGS_UPDATE", "nonce":nonce}),
+                );
+                if let Err(error) = result {
+                    self.reset();
+                    self.last_error = Some(error);
+                }
             }
             return;
         }
-        if frame.get("evt").and_then(Value::as_str) == Some("VOICE_SETTINGS_UPDATE") {
-            if let Some(data) = frame.get("data").filter(|data| data.get("mute").is_some() || data.get("input").is_some()) {
-                self.voice_event_sequence += 1;
-                self.voice_settings = data.clone();
-                updates.push(VoiceUpdate { settings: data.clone() });
+        let nonce = frame.get("nonce").and_then(Value::as_str).unwrap_or("");
+        if frame["evt"] == "ERROR" {
+            self.pending.remove(nonce);
+            self.last_error = Some(format!("Discord rejected RPC request: {}", frame["data"]));
+            return;
+        }
+        if !nonce.is_empty() {
+            let data = frame.get("data").cloned().unwrap_or_else(|| json!({}));
+            let pending = self.pending.remove(nonce);
+            if pending.is_some_and(|(command, sequence, _)| {
+                matches!(
+                    command.as_str(),
+                    "GET_VOICE_SETTINGS" | "SET_VOICE_SETTINGS"
+                ) && sequence >= self.voice_event_sequence
+            }) && (data.get("mute").is_some() || data.get("input").is_some())
+            {
+                merge_settings(&mut self.voice_settings, &data);
+                updates.push(VoiceUpdate {
+                    settings: self.voice_settings.clone(),
+                });
+            }
+            return;
+        }
+        if frame.get("evt").and_then(Value::as_str) == Some("VOICE_SETTINGS_UPDATE")
+            && let Some(data) = frame
+                .get("data")
+                .filter(|data| data.get("mute").is_some() || data.get("input").is_some())
+        {
+            self.voice_event_sequence = self.voice_event_sequence.wrapping_add(1);
+            merge_settings(&mut self.voice_settings, data);
+            updates.push(VoiceUpdate {
+                settings: self.voice_settings.clone(),
+            });
+        }
+    }
+}
+
+fn merge_settings(target: &mut Value, update: &Value) {
+    if let (Some(target), Some(update)) = (target.as_object_mut(), update.as_object()) {
+        for (key, value) in update {
+            if value.is_object() {
+                merge_settings(
+                    target.entry(key.clone()).or_insert_with(|| json!({})),
+                    value,
+                );
+            } else {
+                target.insert(key.clone(), value.clone());
             }
         }
     }
@@ -212,13 +369,92 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ipc_decoder_preserves_opcode_fragmentation_and_coalesced_frames() {
+        let mut bytes = 3u32.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(b"{}");
+        for split in 0..bytes.len() {
+            let mut buffer = bytes[..split].to_vec();
+            assert!(decode_frames(&mut buffer).unwrap().is_empty());
+            buffer.extend_from_slice(&bytes[split..]);
+            assert_eq!(
+                decode_frames(&mut buffer).unwrap(),
+                vec![(3, b"{}".to_vec())]
+            );
+        }
+        let mut coalesced = bytes.repeat(2);
+        assert_eq!(decode_frames(&mut coalesced).unwrap().len(), 2);
+        let mut oversized = 1u32.to_le_bytes().to_vec();
+        oversized.extend_from_slice(&1_048_577u32.to_le_bytes());
+        assert!(decode_frames(&mut oversized).is_err());
+    }
+
+    #[test]
+    fn failed_requests_and_rpc_errors_do_not_change_confirmed_voice_settings() {
+        let mut session = DiscordSession::new("test-client".into());
+        assert!(session.request("GET_VOICE_SETTINGS", json!({})).is_err());
+        assert!(session.pending.is_empty());
+        session.voice_settings = json!({"mute":false, "input":{"volume":20}});
+        session.pending.insert(
+            "request".into(),
+            ("SET_VOICE_SETTINGS".into(), 0, Instant::now()),
+        );
+        session.handle_frame(json!({"evt":"ERROR", "nonce":"request", "data":{"code":4006,"message":"Not authenticated"}}), &mut Vec::new());
+        assert_eq!(session.voice_settings["mute"], false);
+        assert!(!session.voice_pending());
+        assert!(session.last_error.take().unwrap().contains("4006"));
+        session.handle_frame(
+            json!({"evt":"VOICE_SETTINGS_UPDATE", "data":{"mute":true}}),
+            &mut Vec::new(),
+        );
+        assert_eq!(session.voice_settings["input"]["volume"], 20);
+    }
+
+    #[test]
+    fn reconnect_cleanup_releases_pending_requests_and_resends_presence() {
+        let mut session = DiscordSession::new("test-client".into());
+        session.activity_dirty = false;
+        session.pending.insert(
+            "request".into(),
+            ("SET_VOICE_SETTINGS".into(), 0, Instant::now()),
+        );
+        session.reset();
+        assert!(!session.connected);
+        assert!(session.pending.is_empty());
+        assert!(session.activity_dirty);
+        assert!(session.next_retry > Instant::now());
+    }
+
+    #[test]
+    fn background_voice_query_is_distinct_from_an_action_in_progress() {
+        let mut session = DiscordSession::new("test-client".into());
+        session.pending.insert(
+            "query".into(),
+            ("GET_VOICE_SETTINGS".into(), 0, Instant::now()),
+        );
+        assert!(session.voice_pending());
+        assert!(!session.voice_action_pending());
+        session.pending.insert(
+            "action".into(),
+            ("SET_VOICE_SETTINGS".into(), 0, Instant::now()),
+        );
+        assert!(session.voice_action_pending());
+    }
+
+    #[test]
     fn unsolicited_voice_updates_take_precedence_over_stale_responses() {
         let mut session = DiscordSession::new("test-client".into());
         let nonce = session.nonce();
-        session.pending.insert(nonce.clone(), ("GET_VOICE_SETTINGS".into(), 0));
+        session.pending.insert(
+            nonce.clone(),
+            ("GET_VOICE_SETTINGS".into(), 0, Instant::now()),
+        );
         let mut updates = Vec::new();
 
-        session.handle_frame(json!({"evt":"VOICE_SETTINGS_UPDATE","data":{"mute":true}}), &mut updates);
+        session.handle_frame(
+            json!({"evt":"VOICE_SETTINGS_UPDATE","data":{"mute":true}}),
+            &mut updates,
+        );
         session.handle_frame(json!({"nonce":nonce,"data":{"mute":false}}), &mut updates);
 
         assert_eq!(session.voice_settings["mute"], true);

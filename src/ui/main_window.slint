@@ -51,6 +51,7 @@ component ActionButton {
     callback clicked();
 
     min-height: 34px;
+    max-height: 50px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
 
@@ -60,13 +61,18 @@ component ActionButton {
         border-color: root.primary ? #34d399 : #475569;
         background: root.primary ? #059669 : #273449;
 
-        Text {
-            text: root.text;
-            color: #f8fafc;
-            font-size: 12px;
-            font-weight: 650;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+        HorizontalLayout {
+            padding-right: 15px;
+            padding-left: 15px;
+
+            Text {
+                text: root.text;
+                color: #f8fafc;
+                font-size: 12px;
+                font-weight: 650;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
         }
 
         TouchArea { clicked => { root.clicked(); } }
@@ -111,6 +117,7 @@ component KeyButton {
 
 component EncoderDisplay {
     in-out property <string> direction;
+    in property <string> step-label;
     in-out property <bool> btn-pressed;
     callback ccw-clicked();
     callback cw-clicked();
@@ -141,13 +148,26 @@ component EncoderDisplay {
                     easing: ease;
                 }
 
-                Text {
-                    text: "\u{25c0}";
-                    color: #e2e8f0;
-                    font-size: 14px;
-                    font-family: "Segoe UI Symbol";
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                VerticalLayout {
+                    spacing: 0px;
+                    alignment: center;
+
+                    Text {
+                        text: "\u{25c0}";
+                        color: #e2e8f0;
+                        font-size: 14px;
+                        font-family: "Segoe UI Symbol";
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    if root.direction == "ccw" && root.step-label != "": Text {
+                        text: root.step-label;
+                        color: #d1fae5;
+                        font-size: 9px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
                 }
 
                 TouchArea {
@@ -195,13 +215,26 @@ component EncoderDisplay {
                     easing: ease;
                 }
 
-                Text {
-                    text: "\u{25b6}";
-                    color: #e2e8f0;
-                    font-size: 14px;
-                    font-family: "Segoe UI Symbol";
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                VerticalLayout {
+                    spacing: 0px;
+                    alignment: center;
+
+                    Text {
+                        text: "\u{25b6}";
+                        color: #e2e8f0;
+                        font-size: 14px;
+                        font-family: "Segoe UI Symbol";
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    if root.direction == "cw" && root.step-label != "": Text {
+                        text: root.step-label;
+                        color: #d1fae5;
+                        font-size: 9px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
                 }
 
                 TouchArea {
@@ -223,47 +256,6 @@ component SectionLabel {
         color: #94a3b8;
         font-size: 11px;
         font-weight: 650;
-    }
-}
-
-component CollapseHeader {
-    in property <string> title;
-    in-out property <bool> collapsed;
-
-    min-height: 32px;
-    max-height: 32px;
-    horizontal-stretch: 1;
-    vertical-stretch: 0;
-
-    Rectangle {
-        background: #202d40;
-        border-radius: 7px;
-        border-width: 1px;
-        border-color: #334155;
-
-        TouchArea {
-            clicked => { root.collapsed = !root.collapsed; }
-        }
-
-        HorizontalLayout {
-            padding: 6px;
-
-            arrow := Text {
-                text: root.collapsed ? "\u{25b8}" : "\u{25be}";
-                color: #94a3b8;
-                font-size: 11px;
-                font-family: "Segoe UI Symbol";
-                vertical-alignment: center;
-            }
-
-            Text {
-                text: root.title;
-                color: #f1f5f9;
-                font-weight: 600;
-                font-size: 13px;
-                vertical-alignment: center;
-            }
-        }
     }
 }
 
@@ -294,14 +286,14 @@ component SettingsCard {
 }
 
 export component MainWindow inherits Window {
-    title: "Pico Keypad";
+    title: "KeyCo";
     icon: @image-url("icon_win.png");
     preferred-width: 1080px;
-    preferred-height: 760px;
+    preferred-height: 670px;
     min-width: 1080px;
-    min-height: 760px;
+    min-height: 670px;
     max-width: 1080px;
-    max-height: 760px;
+    max-height: 670px;
 
     background: #0f172a;
 
@@ -310,6 +302,16 @@ export component MainWindow inherits Window {
     in-out property <[string]> port-list;
     in-out property <string> status-text: "Disconnected";
     in-out property <bool> connected: false;
+    in-out property <bool> device-busy: false;
+    in-out property <string> encoder-step-label: "";
+
+    in-out property <string> device-name: "Not detected";
+    in-out property <string> device-protocol: "Waiting for firmware metadata";
+    in-out property <string> device-display-details: "Display information unavailable";
+    in-out property <string> device-matrix-details: "Matrix information unavailable";
+    in-out property <string> device-encoder-details: "Encoder information unavailable";
+    in-out property <string> device-info-note: "Connect to read firmware and hardware details.";
+    in-out property <bool> device-info-warning: false;
 
     changed port-index => {
         if root.port-index >= 0 && root.port-index < root.port-list.length {
@@ -382,8 +384,6 @@ export component MainWindow inherits Window {
 
     in-out property <[string]> actions-model;
     in-out property <int> selected-action-index: -1;
-
-    in-out property <bool> log-section-collapsed: false;
 
     in-out property <bool> connect-on-start: true;
     in-out property <bool> start-minimized: false;
@@ -511,7 +511,7 @@ export component MainWindow inherits Window {
 
                 Text {
                     text: root.status-text;
-                    color: root.connected ? #86efac : #cbd5e1;
+                    color: root.device-busy ? #fcd34d : (root.connected ? #86efac : #cbd5e1);
                     font-size: 11px;
                     font-weight: 650;
                     horizontal-alignment: center;
@@ -529,11 +529,11 @@ export component MainWindow inherits Window {
                 vertical-stretch: 1;
                 spacing: 10px;
                 padding-left: 12px;
-                padding-bottom: 12px;
                 padding-right: 2px;
 
                 Rectangle {
                     horizontal-stretch: 0;
+                    vertical-stretch: 1;
                     background: #182235;
                     border-radius: 12px;
                     border-width: 1px;
@@ -542,10 +542,11 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         spacing: 10px;
                         padding: 12px;
-                        vertical-stretch: 0;
+                        vertical-stretch: 1;
 
                         HorizontalLayout {
-                            vertical-stretch: 0;
+                            vertical-stretch: 1;
+                            max-height: 10px;
 
                             Text {
                                 text: "DEVICE PREVIEW";
@@ -555,8 +556,8 @@ export component MainWindow inherits Window {
                             }
 
                             Text {
-                                text: root.connected ? "LIVE" : "OFFLINE";
-                                color: root.connected ? #6ee7b7 : #94a3b8;
+                                text: root.device-busy ? "GAME MODE" : (root.connected ? "LIVE" : "OFFLINE");
+                                color: root.device-busy ? #fcd34d : (root.connected ? #6ee7b7 : #94a3b8);
                                 font-size: 10px;
                                 font-weight: 700;
                                 horizontal-alignment: end;
@@ -681,6 +682,7 @@ export component MainWindow inherits Window {
                         encoder := EncoderDisplay {
                             vertical-stretch: 0;
                             direction: root.encoder-direction;
+                            step-label: root.encoder-step-label;
                             btn-pressed: root.encoder-btn-pressed;
                             ccw-clicked => { root.encoder-ccw-clicked(); }
                             cw-clicked => { root.encoder-cw-clicked(); }
@@ -688,656 +690,780 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-
-                CollapseHeader {
-                    title: "ACTIVITY LOG";
-                    collapsed <=> root.log-section-collapsed;
-                }
-
-                ScrollView {
-                    min-height: root.log-section-collapsed ? 0px : 35px;
-                    vertical-stretch: root.log-section-collapsed ? 0 : 1;
-                    visible: !root.log-section-collapsed;
-
-                    VerticalLayout {
-                        spacing: 1px;
-                        padding: 4px;
-
-                        for line in root.log-lines: Rectangle {
-                            height: 25px;
-                            horizontal-stretch: 1;
-                            background: #1e293b;
-
-                            Text {
-                                text: line;
-                                color: #94a3b8;
-                                font-size: 10px;
-                                font-family: "Consolas, monospace";
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                        }
-                    }
-                }
             }
 
-            right-panel := Rectangle {
-                horizontal-stretch: 1;
-                vertical-stretch: 1;
-                background: #182235;
-                border-radius: 12px;
-                border-width: 1px;
-                border-color: #334155;
-
-                tabs := TabWidget {
+            right-panel := VerticalLayout {
+                padding-right: 12px;
+                Rectangle {
+                    horizontal-stretch: 1;
                     vertical-stretch: 1;
+                    background: #182235;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: #334155;
 
-                    Tab {
-                        title: "Actions";
+                    tabs := TabWidget {
+                        vertical-stretch: 1;
 
-                        HorizontalLayout {
-                            spacing: 12px;
-                            padding: 14px;
-                            vertical-stretch: 1;
+                        Tab {
+                            title: "Actions";
 
-                            ScrollView {
-                                horizontal-stretch: 1;
-
-                                VerticalLayout {
-                                spacing: 8px;
-                                padding: 2px;
-
-                                Text {
-                                    text: "ACTION CONFIGURATION";
-                                    color: #6ee7b7;
-                                    font-size: 11px;
-                                    font-weight: 750;
-                                }
-
-                                HorizontalLayout {
-                                    spacing: 8px;
-
-                                    VerticalBox {
-                                        min-width: 200px;
-
-                                        SectionLabel {
-                                            label: "Input";
-                                            height: 30px;
-                                        }
-
-                                        ComboBox {
-                                            height: 30px;
-                                            model: root.action-events;
-                                            current-value <=> root.action-event;
-                                            selected(value) => {
-                                                root.action-event-changed(value);
-                                            }
-                                        }
-                                    }
-
-                                    VerticalBox {
-                                        min-width: 140px;
-
-                                        SectionLabel {
-                                            label: "Response";
-                                            height: 30px;
-                                        }
-
-                                        ComboBox {
-                                            height: 30px;
-                                            model: root.action-kinds;
-                                            current-value <=> root.action-kind;
-                                            selected(value) => {
-                                                root.action-kind-changed(value);
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if root.action-kind == "hotkey": VerticalBox {
-                                    spacing: 4px;
-
-                                    SectionLabel {
-                                        label: "Hotkey";
-                                    }
-
-                                    TextEdit {
-                                        text <=> root.action-value;
-                                        min-height: 55px;
-                                        font-size: 12px;
-                                        font-family: "Consolas, monospace";
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        alignment: center;
-
-                                        SectionLabel {
-                                            label: "Insert key";
-                                        }
-
-                                        ComboBox {
-                                            model: root.available-keys;
-                                            current-value <=> root.selected-key;
-                                            selected(value) => {
-                                                root.selected-key = value;
-                                            }
-                                        }
-
-                                        ActionButton {
-                                            text: "Insert";
-                                            clicked => { root.insert-key(); }
-                                            vertical-stretch: 0;
-                                        }
-                                    }
-                                }
-
-                                if root.action-kind == "macro": VerticalBox {
-                                    spacing: 4px;
-
-                                    SectionLabel {
-                                        label: "Macro";
-                                    }
-
-                                    TextEdit {
-                                        text <=> root.action-value;
-                                        min-height: 110px;
-                                        font-size: 12px;
-                                        font-family: "Consolas, monospace";
-                                    }
-                                }
-
-                                if root.action-kind == "volume": VerticalBox {
-                                    spacing: 4px;
-
-                                    SectionLabel {
-                                        label: "Volume action";
-                                    }
-
-                                    ComboBox {
-                                        model: root.volume-values;
-                                        current-value <=> root.volume-value;
-                                    }
-                                }
-
-                                if root.action-kind == "media": VerticalBox {
-                                    spacing: 4px;
-
-                                    SectionLabel {
-                                        label: "Media action";
-                                    }
-
-                                    ComboBox {
-                                        model: root.media-values;
-                                        current-value <=> root.media-value;
-                                    }
-                                }
-
-                                if root.action-kind == "discord": VerticalBox {
-                                    spacing: 4px;
-
-                                    SectionLabel {
-                                        label: "Discord action";
-                                    }
-
-                                    ComboBox {
-                                        model: root.discord-values;
-                                        current-value <=> root.discord-value;
-                                    }
-                                }
-
-                                if root.action-kind == "toggle": VerticalBox {
-                                    spacing: 4px;
-
-                                    SectionLabel {
-                                        label: "Action when ON";
-                                    }
-
-                                    TextEdit {
-                                        text <=> root.toggle-action-on;
-                                        min-height: 45px;
-                                        font-size: 12px;
-                                        font-family: "Consolas, monospace";
-                                    }
-
-                                    SectionLabel {
-                                        label: "Action when OFF";
-                                    }
-
-                                    TextEdit {
-                                        text <=> root.toggle-action-off;
-                                        min-height: 45px;
-                                        font-size: 12px;
-                                        font-family: "Consolas, monospace";
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 6px;
-
-                                        LineEdit {
-                                            text <=> root.toggle-image-on;
-                                            placeholder-text: "Image when ON (path)";
-                                        }
-
-                                        ActionButton {
-                                            text: "Browse...";
-                                            clicked => { root.browse-toggle-image-on(); }
-                                        }
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 6px;
-
-                                        LineEdit {
-                                            text <=> root.toggle-image-off;
-                                            placeholder-text: "Image when OFF (path)";
-                                        }
-
-                                        ActionButton {
-                                            text: "Browse...";
-                                            clicked => { root.browse-toggle-image-off(); }
-                                        }
-                                    }
-                                }
-
-                                SectionLabel {
-                                    label: "Display response";
-                                    height: 30px;
-                                }
-
-                                ComboBox {
-                                    model: root.display-kinds;
-                                    current-value <=> root.display-kind;
-                                    selected(value) => {
-                                        root.display-kind-changed(value);
-                                    }
-                                }
-
-                                if root.display-kind == "text": VerticalBox {
-                                    spacing: 4px;
-
-                                    SectionLabel {
-                                        label: "Display text";
-                                    }
-
-                                    TextEdit {
-                                        text <=> root.display-value;
-                                        min-height: 55px;
-                                        font-size: 12px;
-                                        font-family: "Consolas, monospace";
-                                    }
-                                }
-
-                                if root.display-kind == "image": HorizontalLayout {
-                                    spacing: 6px;
-
-                                    LineEdit {
-                                        text <=> root.display-value;
-                                        placeholder-text: "Image path";
-                                    }
-
-                                    ActionButton {
-                                        text: "Browse...";
-                                        clicked => { root.browse-display-image(); }
-                                    }
-                                }
-
-                                if root.display-kind == "volume_bar": Text {
-                                    text: "Shows the current system volume bar.";
-                                    color: #a0aec0;
-                                    font-size: 11px;
-                                }
-
-                                if root.display-kind == "media_info": Text {
-                                    text: "Shows the currently playing media.";
-                                    color: #a0aec0;
-                                    font-size: 11px;
-                                }
-
-                                HorizontalLayout {
-                                    spacing: 8px;
-
-                                    ActionButton {
-                                        text: "Save";
-                                        primary: true;
-                                        clicked => { root.save-action(); }
-                                    }
-
-                                    ActionButton {
-                                        text: "Test";
-                                        clicked => { root.test-action(); }
-                                    }
-
-                                    ActionButton {
-                                        text: "Clear";
-                                        clicked => { root.clear-action(); }
-                                    }
-                                }
-                            }
-                            }
-
-                            Rectangle {
-                                min-width: 235px;
-                                max-width: 260px;
-                                border-radius: 8px;
-                                border-width: 1px;
-                                border-color: #334155;
-                                background: #111827;
-
-                                VerticalLayout {
-                                padding: 10px;
-                                spacing: 8px;
-
-                                HorizontalLayout {
-                                    height: 22px;
-
-                                    Text {
-                                        text: "ASSIGNED ACTIONS";
-                                        color: #cbd5e1;
-                                        font-size: 11px;
-                                        font-weight: 700;
-                                        vertical-alignment: center;
-                                    }
-
-                                    Text {
-                                        text: "SELECT";
-                                        color: #64748b;
-                                        font-size: 9px;
-                                        font-weight: 700;
-                                        horizontal-alignment: end;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
-                                Rectangle {
+                            VerticalLayout {
+                                spacing: 12px;
+                                padding: 14px;
                                 vertical-stretch: 1;
-                                border-radius: 8px;
-                                border-width: 1px;
-                                border-color: #273449;
-                                background: #111827;
 
                                 ScrollView {
-                                    width: parent.width;
-                                    height: parent.height;
+                                    horizontal-stretch: 1;
 
                                     VerticalLayout {
-                                        spacing: 2px;
-
-                                        for action[idx] in root.actions-model: Rectangle {
-                                            height: 50px;
-                                            horizontal-stretch: 1;
-                                            border-radius: 7px;
-                                            border-width: 1px;
-                                            border-color: idx == root.selected-action-index ? #475569 : #273449;
-                                            background: idx == root.selected-action-index ? #29374c : #111827;
-
-                                            Text {
-                                                text: action;
-                                                color: idx == root.selected-action-index ? #f1f5f9 : #94a3b8;
-                                                font-size: 12px;
-                                                font-weight: idx == root.selected-action-index ? 650 : 450;
-                                                vertical-alignment: center;
-                                                horizontal-alignment: start;
-                                                overflow: elide;
-                                            }
-
-                                            TouchArea {
-                                                clicked => {
-                                                    root.selected-action-index = idx;
-                                                    root.action-item-selected(idx);
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            }
-                            }
-                        }
-                    }
-
-                    Tab {
-                        title: "Settings";
-
-                        ScrollView {
-                            VerticalLayout {
-                            spacing: 10px;
-                            padding: 14px;
-                            vertical-stretch: 1;
-
-                            SettingsCard {
-                                title: "Startup & connection";
-
-                                HorizontalLayout {
-                                    padding: 10px;
-                                    spacing: 24px;
-
-                                    CheckBox {
-                                        text: "Connect on start";
-                                        checked <=> root.connect-on-start;
-                                        toggled => { root.settings-changed(); }
-                                    }
-
-                                    CheckBox {
-                                        text: "Start minimized";
-                                        checked <=> root.start-minimized;
-                                        toggled => { root.settings-changed(); }
-                                    }
-                                }
-                            }
-
-                            SettingsCard {
-                                title: "Discord Rich Presence";
-
-                                VerticalBox {
-                                    padding: 10px;
-                                    spacing: 7px;
-
-                                    HorizontalLayout {
-                                        spacing: 18px;
-
-                                        CheckBox {
-                                            text: "Enable Rich Presence";
-                                            checked <=> root.presence-enabled;
-                                            toggled => { root.presence-changed(); }
-                                            vertical-stretch: 0;
-                                        }
-
-                                        VerticalBox {
-                                            min-width: 280px;
-
-                                            SectionLabel {
-                                                label: "Client ID";
-                                            }
-
-                                            LineEdit {
-                                                text <=> root.presence-client-id;
-                                                placeholder-text: "Discord application client ID";
-                                            }
-                                        }
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 18px;
-
-                                        CheckBox {
-                                            text: "Show volume";
-                                            checked <=> root.presence-show-volume;
-                                            toggled => { root.presence-changed(); }
-                                        }
-
-                                        CheckBox {
-                                            text: "Show media";
-                                            checked <=> root.presence-show-media;
-                                            toggled => { root.presence-changed(); }
-                                        }
-
-                                        CheckBox {
-                                            text: "Show toggles";
-                                            checked <=> root.presence-show-toggles;
-                                            toggled => { root.presence-changed(); }
-                                        }
-                                    }
-
-                                    Text {
-                                        text: "discord-* actions control voice settings over RPC and lock them while connected. State syncs both ways.";
-                                        color: #718096;
-                                        font-size: 10px;
-                                        wrap: word-wrap;
-                                    }
-                                }
-                            }
-
-                            SettingsCard {
-                                title: "Splash display";
-
-                                VerticalBox {
-                                    padding: 10px;
-                                    spacing: 7px;
+                                    spacing: 8px;
+                                    padding: 2px;
 
                                     HorizontalLayout {
                                         spacing: 8px;
 
                                         VerticalBox {
-                                            min-width: 160px;
+                                            min-width: 200px;
 
                                             SectionLabel {
-                                                label: "Mode";
+                                                label: "Input";
+                                                height: 30px;
                                             }
 
                                             ComboBox {
-                                                model: root.splash-modes;
-                                                current-value <=> root.splash-mode;
+                                                height: 50px;
+                                                model: root.action-events;
+                                                current-value <=> root.action-event;
+                                                selected(value) => {
+                                                    root.action-event-changed(value);
+                                                }
                                             }
                                         }
 
                                         VerticalBox {
-                                            min-width: 120px;
+                                            min-width: 140px;
 
                                             SectionLabel {
-                                                label: "Update (s)";
+                                                label: "Response";
+                                                height: 30px;
                                             }
 
-                                            LineEdit {
-                                                text <=> root.splash-interval;
-                                            }
-                                        }
-
-                                        VerticalBox {
-                                            min-width: 120px;
-
-                                            SectionLabel {
-                                                label: "Idle (s)";
-                                            }
-
-                                            LineEdit {
-                                                text <=> root.splash-idle;
-                                            }
-                                        }
-                                    }
-
-                                    if root.splash-mode == "static": VerticalBox {
-                                        spacing: 6px;
-
-                                        SectionLabel {
-                                                label: "Static image preview";
-                                        }
-
-                                        HorizontalLayout {
-                                            spacing: 8px;
-
-                                            ActionButton {
-                                                text: "Load image...";
-                                                clicked => { root.load-splash-image(); }
-                                            }
-
-                                            Text {
-                                                text: root.splash-status;
-                                                color: #a0aec0;
-                                                font-size: 11px;
-                                                vertical-alignment: center;
-                                                overflow: elide;
-                                            }
-                                        }
-                                    }
-
-                                    if root.splash-mode == "text" || root.splash-mode == "custom": VerticalBox {
-                                        spacing: 8px;
-
-                                        HorizontalLayout {
-                                            spacing: 8px;
-
-                                            VerticalBox {
-                                                min-width: 120px;
-
-                                                SectionLabel {
-                                                    label: "Font size (8-24)";
-                                                }
-
-                                                LineEdit {
-                                                    text <=> root.splash-font-size;
-                                                }
-                                            }
-
-                                            VerticalBox {
-                                                min-width: 120px;
-
-                                                SectionLabel {
-                                                    label: "Line spacing (0-8)";
-                                                }
-
-                                                LineEdit {
-                                                    text <=> root.splash-line-spacing;
-                                                }
-                                            }
-
-                                            VerticalBox {
-                                                min-width: 120px;
-
-                                                SectionLabel {
-                                                    label: "Alignment";
-                                                }
-
-                                                ComboBox {
-                                                    model: root.splash-alignments;
-                                                    current-value <=> root.splash-alignment;
+                                            ComboBox {
+                                                height: 50px;
+                                                model: root.action-kinds;
+                                                current-value <=> root.action-kind;
+                                                selected(value) => {
+                                                    root.action-kind-changed(value);
                                                 }
                                             }
                                         }
                                     }
 
-                                    if root.splash-mode == "custom": VerticalBox {
+                                    if root.action-kind == "hotkey": VerticalBox {
                                         spacing: 4px;
 
                                         SectionLabel {
-                                            label: "Template ({cpu}, {ram}, {disk}, {time}, {date}, ...)";
+                                            label: "Hotkey";
                                         }
 
                                         TextEdit {
-                                            text <=> root.splash-template;
-                                            min-height: 80px;
+                                            text <=> root.action-value;
+                                            min-height: 55px;
+                                            font-size: 12px;
+                                            font-family: "Consolas, monospace";
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: center;
+
+                                            SectionLabel {
+                                                label: "Insert key";
+                                            }
+
+                                            ComboBox {
+                                                model: root.available-keys;
+                                                current-value <=> root.selected-key;
+                                                selected(value) => {
+                                                    root.selected-key = value;
+                                                }
+                                            }
+
+                                            ActionButton {
+                                                text: "Insert";
+                                                clicked => { root.insert-key(); }
+                                                vertical-stretch: 0;
+                                            }
+                                        }
+                                    }
+
+                                    if root.action-kind == "macro": VerticalBox {
+                                        spacing: 4px;
+
+                                        SectionLabel {
+                                            label: "Macro";
+                                        }
+
+                                        TextEdit {
+                                            text <=> root.action-value;
+                                            min-height: 110px;
                                             font-size: 12px;
                                             font-family: "Consolas, monospace";
                                         }
                                     }
 
-                                    HorizontalLayout {
+                                    if root.action-kind == "volume": VerticalBox {
+                                        spacing: 4px;
+
+                                        SectionLabel {
+                                            label: "Volume action";
+                                        }
+
+                                        ComboBox {
+                                            model: root.volume-values;
+                                            current-value <=> root.volume-value;
+                                        }
+                                    }
+
+                                    if root.action-kind == "media": VerticalBox {
+                                        spacing: 4px;
+
+                                        SectionLabel {
+                                            label: "Media action";
+                                        }
+
+                                        ComboBox {
+                                            model: root.media-values;
+                                            current-value <=> root.media-value;
+                                        }
+                                    }
+
+                                    if root.action-kind == "discord": VerticalBox {
+                                        spacing: 4px;
+
+                                        SectionLabel {
+                                            label: "Discord action";
+                                        }
+
+                                        ComboBox {
+                                            model: root.discord-values;
+                                            current-value <=> root.discord-value;
+                                        }
+                                    }
+
+                                    if root.action-kind == "toggle": VerticalBox {
+                                        spacing: 4px;
+
+                                        SectionLabel {
+                                            label: "Action when ON";
+                                        }
+
+                                        TextEdit {
+                                            text <=> root.toggle-action-on;
+                                            min-height: 45px;
+                                            font-size: 12px;
+                                            font-family: "Consolas, monospace";
+                                        }
+
+                                        SectionLabel {
+                                            label: "Action when OFF";
+                                        }
+
+                                        TextEdit {
+                                            text <=> root.toggle-action-off;
+                                            min-height: 45px;
+                                            font-size: 12px;
+                                            font-family: "Consolas, monospace";
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+
+                                            LineEdit {
+                                                text <=> root.toggle-image-on;
+                                                placeholder-text: "Image when ON (path)";
+                                            }
+
+                                            ActionButton {
+                                                text: "Browse...";
+                                                clicked => { root.browse-toggle-image-on(); }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+
+                                            LineEdit {
+                                                text <=> root.toggle-image-off;
+                                                placeholder-text: "Image when OFF (path)";
+                                            }
+
+                                            ActionButton {
+                                                text: "Browse...";
+                                                clicked => { root.browse-toggle-image-off(); }
+                                            }
+                                        }
+                                    }
+
+                                    SectionLabel {
+                                        label: "Display response";
+                                        height: 30px;
+                                    }
+
+                                    ComboBox {
+                                        max-height: 50px;
+                                        model: root.display-kinds;
+                                        current-value <=> root.display-kind;
+                                        selected(value) => {
+                                            root.display-kind-changed(value);
+                                        }
+                                    }
+
+                                    if root.display-kind == "text": VerticalBox {
+                                        spacing: 4px;
+
+                                        SectionLabel {
+                                            label: "Display text";
+                                        }
+
+                                        TextEdit {
+                                            text <=> root.display-value;
+                                            min-height: 55px;
+                                            font-size: 12px;
+                                            font-family: "Consolas, monospace";
+                                        }
+                                    }
+
+                                    if root.display-kind == "image": HorizontalLayout {
                                         spacing: 6px;
 
-                                        ActionButton {
-                                            text: "Save splash settings";
-                                            primary: true;
-                                            clicked => { root.splash-save(); }
+                                        LineEdit {
+                                            text <=> root.display-value;
+                                            placeholder-text: "Image path";
                                         }
 
                                         ActionButton {
-                                            text: "Preview";
-                                            clicked => { root.splash-preview(); }
+                                            text: "Browse...";
+                                            clicked => { root.browse-display-image(); }
+                                        }
+                                    }
+
+                                    if root.display-kind == "volume_bar": Text {
+                                        text: "Shows the current system volume bar.";
+                                        color: #a0aec0;
+                                        font-size: 11px;
+                                    }
+
+                                    if root.display-kind == "media_info": Text {
+                                        text: "Shows the currently playing media.";
+                                        color: #a0aec0;
+                                        font-size: 11px;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+
+                                        ActionButton {
+                                            text: "Save";
+                                            primary: true;
+                                            clicked => { root.save-action(); }
+                                        }
+
+                                        ActionButton {
+                                            text: "Test";
+                                            clicked => { root.test-action(); }
+                                        }
+
+                                        ActionButton {
+                                            text: "Clear";
+                                            clicked => { root.clear-action(); }
+                                        }
+                                    }
+                                }
+                                }
+
+                                Rectangle {
+                                    min-width: 235px;
+                                    border-radius: 8px;
+                                    border-width: 1px;
+                                    border-color: #334155;
+                                    background: #111827;
+
+                                    VerticalLayout {
+                                    padding: 10px;
+                                    spacing: 8px;
+                                    horizontal-stretch: 1;
+
+
+                                    HorizontalLayout {
+                                        height: 22px;
+
+                                        Text {
+                                            text: "ASSIGNED ACTIONS";
+                                            color: #cbd5e1;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+
+                                        Text {
+                                            text: "SELECT";
+                                            color: #64748b;
+                                            font-size: 9px;
+                                            font-weight: 700;
+                                            horizontal-alignment: end;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    Rectangle {
+                                    vertical-stretch: 1;
+                                    border-radius: 8px;
+                                    border-width: 1px;
+                                    border-color: #273449;
+                                    background: #111827;
+
+                                    ScrollView {
+                                        width: parent.width;
+                                        height: parent.height;
+
+                                        VerticalLayout {
+                                            spacing: 2px;
+
+                                            for action[idx] in root.actions-model: Rectangle {
+                                                height: 50px;
+                                                horizontal-stretch: 1;
+                                                border-radius: 7px;
+                                                border-width: 1px;
+                                                border-color: idx == root.selected-action-index ? #475569 : #273449;
+                                                background: idx == root.selected-action-index ? #29374c : #111827;
+
+                                                Text {
+                                                    text: action;
+                                                    color: idx == root.selected-action-index ? #f1f5f9 : #94a3b8;
+                                                    font-size: 12px;
+                                                    font-weight: idx == root.selected-action-index ? 650 : 450;
+                                                    vertical-alignment: center;
+                                                    horizontal-alignment: start;
+                                                    overflow: elide;
+                                                }
+
+                                                TouchArea {
+                                                    clicked => {
+                                                        root.selected-action-index = idx;
+                                                        root.action-item-selected(idx);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                }
+                                }
+                            }
+                        }
+
+                        Tab {
+                            title: "Settings";
+
+                            ScrollView {
+                                VerticalLayout {
+                                spacing: 10px;
+                                padding: 14px;
+                                vertical-stretch: 1;
+
+                                SettingsCard {
+                                    title: "Startup & connection";
+
+                                    HorizontalLayout {
+                                        padding: 20px;
+                                        spacing: 24px;
+
+                                        CheckBox {
+                                            text: "Connect on start";
+                                            checked <=> root.connect-on-start;
+                                            toggled => { root.settings-changed(); }
+                                        }
+
+                                        CheckBox {
+                                            text: "Start minimized";
+                                            checked <=> root.start-minimized;
+                                            toggled => { root.settings-changed(); }
+                                        }
+                                    }
+                                }
+
+                                SettingsCard {
+                                    title: "Device details";
+
+                                    VerticalLayout {
+                                        padding: 20px;
+                                        spacing: 10px;
+
+                                        HorizontalLayout {
+                                            spacing: 16px;
+
+                                            Text {
+                                                text: "Firmware";
+                                                color: #94a3b8;
+                                                font-size: 15px;
+                                                min-width: 64px;
+                                            }
+
+                                            Text {
+                                                text: root.device-name;
+                                                color: #e2e8f0;
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                            }
+
+                                            Text {
+                                                text: root.device-protocol;
+                                                color: #94a3b8;
+                                                font-size: 10px;
+                                                horizontal-alignment: end;
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 16px;
+
+                                            Text {
+                                                text: "OLED";
+                                                color: #94a3b8;
+                                                font-size: 15px;
+                                                min-width: 64px;
+                                            }
+
+                                            Text {
+                                                text: root.device-display-details;
+                                                color: #cbd5e1;
+                                                font-size: 10px;
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 16px;
+
+                                            Text {
+                                                text: "Key matrix";
+                                                color: #94a3b8;
+                                                font-size: 15px;
+                                                min-width: 64px;
+                                            }
+
+                                            Text {
+                                                text: root.device-matrix-details;
+                                                color: #cbd5e1;
+                                                font-size: 10px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 16px;
+
+                                            Text {
+                                                text: "Encoder";
+                                                color: #94a3b8;
+                                                font-size: 15px;
+                                                min-width: 64px;
+                                            }
+
+                                            Text {
+                                                text: root.device-encoder-details;
+                                                color: #cbd5e1;
+                                                font-size: 10px;
+                                            }
+                                        }
+
+                                        Text {
+                                            text: root.device-info-note;
+                                            color: root.device-info-warning ? #fcd34d : #64748b;
+                                            font-size: 10px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                SettingsCard {
+                                    title: "Discord Rich Presence";
+
+                                    VerticalLayout {
+                                        padding: 20px;
+                                        spacing: 20px;
+                                        vertical-stretch: 0;
+
+                                        // Enable / Disable
+                                        CheckBox {
+                                            text: "Enable Rich Presence";
+                                            checked <=> root.presence-enabled;
+                                            toggled => { root.presence-changed(); }
+                                            horizontal-stretch: 0;
+                                            vertical-stretch: 0;
+                                        }
+
+                                        // Client ID
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            vertical-stretch: 0;
+
+                                            Text {
+                                                text: "Client ID";
+                                                color: #94a3b8;
+                                                font-size: 11px;
+                                                width: 65px;
+                                                horizontal-stretch: 0;
+                                                vertical-alignment: center;
+                                            }
+
+                                            LineEdit {
+                                                text <=> root.presence-client-id;
+                                                placeholder-text: "Discord application ID";
+                                                accepted => { root.presence-changed(); }
+                                                horizontal-stretch: 1;
+                                                min-width: 180px;
+                                                height: 34px;
+                                            }
+                                        }
+
+                                        // Display settings
+                                        HorizontalLayout {
+                                            spacing: 12px;
+                                            vertical-stretch: 0;
+
+                                            Text {
+                                                text: "Show:";
+                                                color: #94a3b8;
+                                                font-size: 11px;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 0;
+                                            }
+
+                                            CheckBox {
+                                                text: "Volume";
+                                                checked <=> root.presence-show-volume;
+                                                toggled => { root.presence-changed(); }
+                                                horizontal-stretch: 0;
+                                            }
+
+                                            CheckBox {
+                                                text: "Media";
+                                                checked <=> root.presence-show-media;
+                                                toggled => { root.presence-changed(); }
+                                                horizontal-stretch: 0;
+                                            }
+
+                                            CheckBox {
+                                                text: "Toggles";
+                                                checked <=> root.presence-show-toggles;
+                                                toggled => { root.presence-changed(); }
+                                                horizontal-stretch: 0;
+                                            }
+
+                                            // Flexible space
+                                            Rectangle {
+                                                horizontal-stretch: 1;
+                                                background: transparent;
+                                            }
+
+                                            ActionButton {
+                                                text: "Apply settings";
+                                                clicked => { root.presence-changed(); }
+                                                primary: true;
+                                                horizontal-stretch: 0;
+                                            }
+                                        }
+
+                                        // Information
+                                        Text {
+                                            text: "Voice actions require Discord RPC. Errors appear in Activity Log; toggle states update after confirmation.";
+                                            color: #64748b;
+                                            font-size: 10px;
+                                            wrap: word-wrap;
+                                            vertical-stretch: 0;
+                                        }
+                                    }
+                                }
+
+                                SettingsCard {
+                                    title: "Splash display";
+
+                                    VerticalBox {
+                                        padding: 20px;
+                                        spacing: 20px;
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+
+                                            VerticalBox {
+                                                min-width: 160px;
+
+                                                SectionLabel {
+                                                    label: "Mode";
+                                                }
+
+                                                ComboBox {
+                                                    model: root.splash-modes;
+                                                    current-value <=> root.splash-mode;
+                                                }
+                                            }
+
+                                            VerticalBox {
+                                                min-width: 120px;
+
+                                                SectionLabel {
+                                                    label: "Update (s)";
+                                                }
+
+                                                LineEdit {
+                                                    text <=> root.splash-interval;
+                                                }
+                                            }
+
+                                            VerticalBox {
+                                                min-width: 120px;
+
+                                                SectionLabel {
+                                                    label: "Idle (s)";
+                                                }
+
+                                                LineEdit {
+                                                    text <=> root.splash-idle;
+                                                }
+                                            }
+                                        }
+
+                                        if root.splash-mode == "static": VerticalBox {
+                                            spacing: 6px;
+
+                                            SectionLabel {
+                                                    label: "Static image preview";
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 8px;
+
+                                                ActionButton {
+                                                    text: "Load image...";
+                                                    clicked => { root.load-splash-image(); }
+                                                }
+
+                                                Text {
+                                                    text: root.splash-status;
+                                                    color: #a0aec0;
+                                                    font-size: 11px;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                        }
+
+                                        if root.splash-mode == "text" || root.splash-mode == "custom": VerticalBox {
+                                            spacing: 8px;
+
+                                            HorizontalLayout {
+                                                spacing: 8px;
+
+                                                VerticalBox {
+                                                    min-width: 120px;
+
+                                                    SectionLabel {
+                                                        label: "Font size (8-24)";
+                                                    }
+
+                                                    LineEdit {
+                                                        text <=> root.splash-font-size;
+                                                    }
+                                                }
+
+                                                VerticalBox {
+                                                    min-width: 120px;
+
+                                                    SectionLabel {
+                                                        label: "Line spacing (0-8)";
+                                                    }
+
+                                                    LineEdit {
+                                                        text <=> root.splash-line-spacing;
+                                                    }
+                                                }
+
+                                                VerticalBox {
+                                                    min-width: 120px;
+
+                                                    SectionLabel {
+                                                        label: "Alignment";
+                                                    }
+
+                                                    ComboBox {
+                                                        model: root.splash-alignments;
+                                                        current-value <=> root.splash-alignment;
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if root.splash-mode == "custom": VerticalBox {
+                                            spacing: 4px;
+
+                                            SectionLabel {
+                                                label: "Template ({time}, {time_short}, {date}, {date_short}, {weekday})";
+                                            }
+
+                                            TextEdit {
+                                                text <=> root.splash-template;
+                                                min-height: 80px;
+                                                font-size: 12px;
+                                                font-family: "Consolas, monospace";
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+
+                                            ActionButton {
+                                                text: "Save splash settings";
+                                                primary: true;
+                                                clicked => { root.splash-save(); }
+                                            }
+
+                                            ActionButton {
+                                                text: "Preview";
+                                                clicked => { root.splash-preview(); }
+                                            }
                                         }
                                     }
                                 }
                             }
+                            }
                         }
+
+                        Tab {
+                            title: "Activity Log";
+
+                            ScrollView {
+                                VerticalLayout {
+                                    spacing: 1px;
+                                    padding: 14px;
+
+                                    for line in root.log-lines: Rectangle {
+                                        height: 25px;
+                                        horizontal-stretch: 1;
+                                        background: #1e293b;
+
+                                        Text {
+                                            text: line;
+                                            color: #94a3b8;
+                                            font-size: 10px;
+                                            font-family: "Consolas, monospace";
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

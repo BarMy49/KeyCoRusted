@@ -23,6 +23,9 @@ unicode-normalization = "0.1"
 [build-dependencies]
 slint-build = "1.18"
 
+[dev-dependencies]
+i-slint-backend-testing = "=1.18.1"
+
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1"
 
