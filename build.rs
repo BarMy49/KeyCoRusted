@@ -2,7 +2,10 @@ use std::{env, fs, path::Path};
 
 fn main() {
     let ui = std::path::Path::new("src/ui/main_window.slint");
-    slint_build::compile(ui).expect("failed to compile the Pico Keypad Slint UI");
+    // The window is dark, so pin the std widgets to the dark Fluent style
+    // instead of following the operating system's light/dark setting.
+    let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
+    slint_build::compile_with_config(ui, config).expect("failed to compile the Pico Keypad Slint UI");
     println!("cargo:rerun-if-changed={}", ui.display());
     println!("cargo:rerun-if-changed=src/ui/icon_win.png");
 
