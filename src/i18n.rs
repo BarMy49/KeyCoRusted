@@ -222,8 +222,15 @@ const POLISH_UI: &[(&str, &str)] = &[
     ("Encoder button release", "Przycisk enkodera – puszczenie"),
     // Action kinds.
     ("Disabled", "Wyłączone"),
-    ("Hotkey", "Skrót klawiszowy"),
-    ("Macro", "Makro"),
+    ("Keys and macro", "Klawisze i makro"),
+    // Macro steps.
+    ("Press keys", "Naciśnij klawisze"),
+    ("Type text", "Wpisz tekst"),
+    ("Wait", "Czekaj"),
+    ("Show on screen", "Pokaż na ekranie"),
+    ("Clear screen", "Wyczyść ekran"),
+    ("Note", "Notatka"),
+    ("Unknown step", "Nieznany krok"),
     ("Volume", "Głośność"),
     ("Media", "Multimedia"),
     ("Toggle", "Przełącznik"),

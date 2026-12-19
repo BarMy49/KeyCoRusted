@@ -272,3 +272,39 @@ msgstr "Akcja głośności"
 
 msgid "What the OLED shows while the keypad is idle."
 msgstr "Co pokazuje OLED, gdy klawiatura jest bezczynna."
+msgid "Steps"
+msgstr "Kroki"
+
+msgid "Add a step"
+msgstr "Dodaj krok"
+
+msgid "Pick keys below, in the order they are held"
+msgstr "Wybierz klawisze poniżej, w kolejności przytrzymywania"
+
+msgid "Add key"
+msgstr "Dodaj klawisz"
+
+msgid "Text to type"
+msgstr "Tekst do wpisania"
+
+msgid "Screen lines, separated by |"
+msgstr "Linie ekranu, oddzielone |"
+
+msgid "Add step"
+msgstr "Dodaj krok"
+
+msgid "When the input fires"
+msgstr "Gdy wejście zadziała"
+
+msgid "Move up"
+msgstr "W górę"
+
+msgid "Move down"
+msgstr "W dół"
+
+msgid "Remove step"
+msgstr "Usuń krok"
+
+msgid "No steps yet. Add the first one below."
+msgstr "Brak kroków. Dodaj pierwszy poniżej."
+

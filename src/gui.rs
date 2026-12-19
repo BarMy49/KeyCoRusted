@@ -192,7 +192,13 @@ fn initialize_window(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
             .collect(),
     ));
     ui.set_action_kinds(model(
-        actions::ACTION_TYPES
+        UI_ACTION_TYPES
+            .iter()
+            .map(|kind| SharedString::from(*kind))
+            .collect(),
+    ));
+    ui.set_macro_step_kinds(model(
+        MACRO_STEP_KINDS
             .iter()
             .map(|kind| SharedString::from(*kind))
             .collect(),
@@ -363,6 +369,7 @@ fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
             window.set_action_value(
                 "hotkey: ctrl+c\nsleep: 100\nhotkey: ctrl+v\ndisplay: COPIED | TO CLIPBOARD".into(),
             );
+            refresh_macro_steps(&window);
         }
         let _ = &app;
     });
@@ -454,20 +461,68 @@ fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
         if key.is_empty() || key.starts_with("---") {
             return;
         }
-        if window.get_action_kind() == ACTION_HOTKEY {
-            let current = window.get_action_value().to_string();
-            let separator = if !current.is_empty() && !current.ends_with(['+', ' ', '\n']) {
-                "+"
-            } else {
-                ""
-            };
-            window.set_action_value(format!("{current}{separator}{key}").into());
-        } else if window.get_action_kind() == ACTION_MACRO {
-            let current = window.get_action_value().to_string();
-            window.set_action_value(format!("{current}{key}").into());
-        } else {
-            window.set_action_kind(ACTION_HOTKEY.into());
-            window.set_action_value(key.into());
+        let mut keys = actions::parse_hotkey(&window.get_new_step_keys());
+        if keys.len() < 16 && !keys.contains(&key) {
+            keys.push(key);
+        }
+        window.set_new_step_keys(keys.join("+").into());
+        window.set_new_step_keys_label(keys_label(&keys.join("+")).into());
+    });
+
+    let weak = ui.as_weak();
+    ui.on_add_macro_step(move || {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let kind = window.get_new_step_kind().to_string();
+        let text = window.get_new_step_text().trim().to_owned();
+        let line = match kind.as_str() {
+            "hotkey" if !window.get_new_step_keys().is_empty() => {
+                format!("hotkey: {}", window.get_new_step_keys())
+            }
+            "text" if !text.is_empty() => format!("text: {text}"),
+            "display" if !text.is_empty() => format!("display: {text}"),
+            "wait" => format!("sleep: {}", window.get_new_step_wait().max(0)),
+            "clear_display" => "clear_display".to_owned(),
+            _ => return,
+        };
+        let mut lines = macro_lines(&window.get_action_value());
+        lines.push(line);
+        window.set_action_value(lines.join("\n").into());
+        window.set_new_step_keys(SharedString::default());
+        window.set_new_step_keys_label(SharedString::default());
+        window.set_new_step_text(SharedString::default());
+        refresh_macro_steps(&window);
+    });
+
+    let weak = ui.as_weak();
+    ui.on_remove_macro_step(move |index| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let mut lines = macro_lines(&window.get_action_value());
+        if let Ok(index) = usize::try_from(index)
+            && index < lines.len()
+        {
+            lines.remove(index);
+            window.set_action_value(lines.join("\n").into());
+            refresh_macro_steps(&window);
+        }
+    });
+
+    let weak = ui.as_weak();
+    ui.on_move_macro_step(move |index, delta| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let mut lines = macro_lines(&window.get_action_value());
+        let (Ok(from), Ok(to)) = (usize::try_from(index), usize::try_from(index + delta)) else {
+            return;
+        };
+        if from < lines.len() && to < lines.len() {
+            lines.swap(from, to);
+            window.set_action_value(lines.join("\n").into());
+            refresh_macro_steps(&window);
         }
     });
 
@@ -849,14 +904,19 @@ fn load_action_into_widgets(ui: &MainWindow, action: &Action) {
     let action = action.clone().normalized();
     let [(on, on_value), (off, off_value)] =
         [action.toggle_display(true), action.toggle_display(false)];
-    ui.set_action_kind(action.kind.clone().into());
-    ui.set_action_value(
-        if matches!(action.kind.as_str(), ACTION_HOTKEY | ACTION_MACRO) {
+    // Hotkeys and macros share one editor: a hotkey is a macro with one key step.
+    if action.kind == ACTION_HOTKEY {
+        ui.set_action_kind(ACTION_MACRO.into());
+        ui.set_action_value(format!("hotkey: {}", action.value.trim()).into());
+    } else {
+        ui.set_action_kind(action.kind.clone().into());
+        ui.set_action_value(if action.kind == ACTION_MACRO {
             action.value.clone().into()
         } else {
             SharedString::default()
-        },
-    );
+        });
+    }
+    refresh_macro_steps(ui);
     if action.kind == ACTION_VOLUME && VOLUME_VALUES.contains(&action.value.as_str()) {
         ui.set_volume_value(action.value.clone().into());
     }
@@ -1341,7 +1401,9 @@ fn apply_app_language(ui: &MainWindow, settings: &AppSettings) {
             .map(|(id, _)| SharedString::from(translated_event_label(id)))
             .collect(),
     ));
-    ui.set_action_kinds_labels(labels(actions::ACTION_TYPES, action_kind_label));
+    ui.set_action_kinds_labels(labels(UI_ACTION_TYPES, action_kind_label));
+    ui.set_macro_step_kinds_labels(labels(MACRO_STEP_KINDS, macro_step_kind_label));
+    refresh_macro_steps(ui);
     ui.set_volume_values_labels(labels(VOLUME_VALUES, value_label));
     ui.set_media_values_labels(labels(MEDIA_VALUES, value_label));
     ui.set_discord_values_labels(labels(DISCORD_VALUES, value_label));
@@ -1396,10 +1458,95 @@ fn untranslate_status(text: &str) -> String {
     text.to_owned()
 }
 
+/// Action types the Response picker offers; stored hotkeys open in the macro editor.
+const UI_ACTION_TYPES: &[&str] = &[
+    ACTION_DISABLED,
+    ACTION_MACRO,
+    ACTION_VOLUME,
+    ACTION_MEDIA,
+    ACTION_TOGGLE,
+    ACTION_DISCORD,
+];
+
+/// Step types the macro editor can add, as macro script commands.
+const MACRO_STEP_KINDS: &[&str] = &["hotkey", "text", "wait", "display", "clear_display"];
+
+fn macro_step_kind_label(kind: &str) -> &'static str {
+    match kind {
+        "hotkey" => "Press keys",
+        "text" => "Type text",
+        "wait" => "Wait",
+        "display" => "Show on screen",
+        _ => "Clear screen",
+    }
+}
+
+/// The macro script's step lines; blank lines are dropped.
+fn macro_lines(script: &str) -> Vec<String> {
+    script
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// "ctrl+shift+a" as "Ctrl + Shift + A".
+fn keys_label(keys: &str) -> String {
+    actions::parse_hotkey(keys)
+        .iter()
+        .map(|key| {
+            let mut characters = key.chars();
+            characters.next().map_or_else(String::new, |first| {
+                first.to_uppercase().collect::<String>() + characters.as_str()
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+/// How one macro line appears as a step: its translated title and a short detail.
+fn macro_step_view(line: &str) -> (String, String) {
+    if let Some(note) = line.strip_prefix('#') {
+        return (i18n::tr("Note"), note.trim().to_owned());
+    }
+    let (command, value) = actions::split_macro_line(line);
+    let (title, detail) = match command.as_str() {
+        "hotkey" | "combo" | "key" | "press" | "function" | "volume" | "media" => {
+            ("Press keys", keys_label(&value))
+        }
+        "text" | "type" => ("Type text", format!("\"{value}\"")),
+        "sleep" | "wait" | "delay" => (
+            "Wait",
+            actions::parse_delay(&value).map_or(value.clone(), |ms| format!("{ms} ms")),
+        ),
+        "display" | "oled" | "screen" => (
+            "Show on screen",
+            actions::display_lines_from_value(&value).join(" | "),
+        ),
+        "clear_display" | "clear_oled" | "clear_screen" => ("Clear screen", String::new()),
+        _ => ("Unknown step", line.to_owned()),
+    };
+    (i18n::tr(title), detail)
+}
+
+fn refresh_macro_steps(ui: &MainWindow) {
+    let steps = macro_lines(&ui.get_action_value())
+        .iter()
+        .map(|line| {
+            let (title, detail) = macro_step_view(line);
+            MacroStep {
+                title: title.into(),
+                detail: detail.into(),
+            }
+        })
+        .collect::<Vec<_>>();
+    ui.set_macro_steps(slint::ModelRc::new(slint::VecModel::from(steps)));
+}
+
 fn action_kind_label(kind: &str) -> &'static str {
     match kind {
-        ACTION_HOTKEY => "Hotkey",
-        ACTION_MACRO => "Macro",
+        ACTION_HOTKEY | ACTION_MACRO => "Keys and macro",
         ACTION_VOLUME => "Volume",
         ACTION_MEDIA => "Media",
         ACTION_TOGGLE => "Toggle",
@@ -1486,6 +1633,27 @@ fn create_tray() -> Result<tray_icon::TrayIcon, Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macro_lines_read_as_steps() {
+        i18n::set_app_language(i18n::Language::English);
+        assert_eq!(keys_label("ctrl+shift+a"), "Ctrl + Shift + A");
+        let steps: Vec<_> =
+            macro_lines("hotkey: ctrl+c\n\nsleep: 1s\ntext: hi\ndisplay: A|B\nclear_display")
+                .iter()
+                .map(|line| macro_step_view(line))
+                .collect();
+        assert_eq!(
+            steps,
+            [
+                ("Press keys".into(), "Ctrl + C".into()),
+                ("Wait".into(), "1000 ms".into()),
+                ("Type text".into(), "\"hi\"".into()),
+                ("Show on screen".into(), "A | B".into()),
+                ("Clear screen".into(), String::new()),
+            ]
+        );
+    }
 
     #[test]
     #[ignore = "Live desktop lifecycle check; requires KEYCORUSTED_LIVE_PORT and an available Windows desktop"]

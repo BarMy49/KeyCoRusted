@@ -1,5 +1,6 @@
 import {
     ComboBox,
+    SpinBox,
     LineEdit,
     TextEdit,
     ScrollView,
@@ -623,6 +624,172 @@ component ResponseEditor inherits Field {
     }
 }
 
+component StepButton {
+    in property <string> glyph;
+    in property <string> hint;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 28px;
+    height: 28px;
+    accessible-role: button;
+    accessible-label: root.hint;
+
+    Rectangle {
+        border-radius: Theme.radius-sm;
+        background: touch.has-hover && root.enabled ? Theme.hover : transparent;
+
+        Text {
+            text: root.glyph;
+            font-family: Theme.symbols;
+            font-size: Theme.font-sm;
+            color: root.enabled ? Theme.text-muted : Theme.border-strong;
+        }
+
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+/// One step of a macro, as the step list shows it.
+export struct MacroStep {
+    title: string,
+    detail: string,
+}
+
+/// A macro drawn as a chain of numbered nodes, from the input at the top down to the last step.
+component MacroFlow {
+    in property <[MacroStep]> steps;
+    callback remove(int);
+    callback move(int, int);
+
+    VerticalLayout {
+        spacing: 0px;
+
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                background: Theme.accent-soft;
+                border-width: 1px;
+                border-color: Theme.accent-line;
+
+                Text {
+                    text: "\u{25b6}";
+                    font-family: Theme.symbols;
+                    color: Theme.accent;
+                    font-size: Theme.font-xs;
+                }
+            }
+
+            Text {
+                text: @tr("When the input fires");
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                vertical-alignment: center;
+            }
+        }
+
+        for step[index] in root.steps: VerticalLayout {
+            spacing: 0px;
+
+            // Connector from the node above.
+            HorizontalLayout {
+                alignment: start;
+                height: 14px;
+
+                Rectangle { width: 13px; }
+                Rectangle { width: 2px; background: Theme.border-strong; }
+            }
+
+            Rectangle {
+                border-radius: Theme.radius;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                background: Theme.raised;
+
+                HorizontalLayout {
+                    padding: 8px;
+                    padding-left: 0px;
+                    spacing: 10px;
+
+                    Rectangle {
+                        width: 28px;
+
+                        Rectangle {
+                            x: 0px;
+                            width: 28px;
+                            height: 28px;
+                            border-radius: 14px;
+                            background: Theme.accent;
+
+                            Text {
+                                text: index + 1;
+                                color: Theme.accent-ink;
+                                font-size: Theme.font-sm;
+                                font-weight: 700;
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+
+                        Text {
+                            text: step.title;
+                            color: Theme.text;
+                            font-size: Theme.font-md;
+                            font-weight: 600;
+                        }
+
+                        if step.detail != "": Text {
+                            text: step.detail;
+                            color: Theme.text-muted;
+                            font-family: Theme.mono;
+                            font-size: Theme.font-sm;
+                            overflow: elide;
+                        }
+                    }
+
+                    StepButton {
+                        glyph: "\u{25b2}";
+                        hint: @tr("Move up");
+                        enabled: index > 0;
+                        clicked => { root.move(index, -1); }
+                    }
+
+                    StepButton {
+                        glyph: "\u{25bc}";
+                        hint: @tr("Move down");
+                        enabled: index < root.steps.length - 1;
+                        clicked => { root.move(index, 1); }
+                    }
+
+                    StepButton {
+                        glyph: "\u{2715}";
+                        hint: @tr("Remove step");
+                        clicked => { root.remove(index); }
+                    }
+                }
+            }
+        }
+
+        if root.steps.length == 0: Caption {
+            text: @tr("No steps yet. Add the first one below.");
+            font-size: Theme.font-sm;
+        }
+    }
+}
+
 component MonoEdit inherits TextEdit {
     font-size: Theme.font-md;
     font-family: Theme.mono;
@@ -701,6 +868,14 @@ export component MainWindow inherits Window {
     in-out property <string> toggle-display-off-value: "";
     in-out property <[string]> available-keys;
     in-out property <string> selected-key: "";
+    in-out property <[MacroStep]> macro-steps;
+    in-out property <[string]> macro-step-kinds;
+    in-out property <[string]> macro-step-kinds-labels;
+    in-out property <string> new-step-kind: "hotkey";
+    in-out property <string> new-step-keys: "";
+    in-out property <string> new-step-keys-label: "";
+    in-out property <string> new-step-text: "";
+    in-out property <int> new-step-wait: 100;
 
     in-out property <[string]> display-kinds;
     in-out property <[string]> display-kinds-labels;
@@ -766,6 +941,9 @@ export component MainWindow inherits Window {
     callback test-action();
     callback clear-action();
     callback insert-key();
+    callback add-macro-step();
+    callback remove-macro-step(int);
+    callback move-macro-step(int, int);
     callback browse-display-image();
     callback browse-toggle-image-on();
     callback browse-toggle-image-off();
@@ -1187,43 +1365,110 @@ export component MainWindow inherits Window {
                                             }
                                         }
 
-                                        if root.action-kind == "hotkey": Field {
-                                            label: @tr("Hotkey");
+                                        if root.action-kind == "macro" || root.action-kind == "hotkey": Field {
+                                            label: @tr("Steps");
 
-                                            MonoEdit {
-                                                text <=> root.action-value;
-                                                min-height: 56px;
-                                            }
-
-                                            HorizontalLayout {
-                                                spacing: 8px;
-
-                                                ComboBox {
-                                                    horizontal-stretch: 1;
-                                                    model: root.available-keys;
-                                                    current-value <=> root.selected-key;
-                                                    selected(value) => {
-                                                        root.selected-key = value;
-                                                    }
-                                                }
-
-                                                VerticalLayout {
-                                                    alignment: center;
-
-                                                    ActionButton {
-                                                        text: @tr("Insert key");
-                                                        clicked => { root.insert-key(); }
-                                                    }
-                                                }
+                                            MacroFlow {
+                                                steps: root.macro-steps;
+                                                remove(index) => { root.remove-macro-step(index); }
+                                                move(index, delta) => { root.move-macro-step(index, delta); }
                                             }
                                         }
 
-                                        if root.action-kind == "macro": Field {
-                                            label: @tr("Macro");
+                                        if root.action-kind == "macro" || root.action-kind == "hotkey": Rectangle {
+                                            border-radius: Theme.radius;
+                                            border-width: 1px;
+                                            border-color: Theme.border;
+                                            background: Theme.surface;
 
-                                            MonoEdit {
-                                                text <=> root.action-value;
-                                                min-height: 120px;
+                                            VerticalLayout {
+                                                padding: 12px;
+                                                spacing: 10px;
+
+                                                SectionLabel { label: @tr("Add a step"); }
+
+                                                ChoiceBox {
+                                                    ids: root.macro-step-kinds;
+                                                    model: root.macro-step-kinds-labels;
+                                                    value <=> root.new-step-kind;
+                                                }
+
+                                                if root.new-step-kind == "hotkey": VerticalLayout {
+                                                    spacing: 8px;
+
+                                                    Rectangle {
+                                                        min-height: 34px;
+                                                        border-radius: Theme.radius-sm;
+                                                        background: Theme.well;
+
+                                                        Text {
+                                                            x: 10px;
+                                                            text: root.new-step-keys == "" ? @tr("Pick keys below, in the order they are held") : root.new-step-keys-label;
+                                                            color: root.new-step-keys == "" ? Theme.text-subtle : Theme.text;
+                                                            font-family: Theme.mono;
+                                                            font-size: Theme.font-md;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+
+                                                    HorizontalLayout {
+                                                        spacing: 8px;
+
+                                                        ComboBox {
+                                                            horizontal-stretch: 1;
+                                                            model: root.available-keys;
+                                                            current-value <=> root.selected-key;
+                                                        }
+
+                                                        ActionButton {
+                                                            text: @tr("Add key");
+                                                            clicked => { root.insert-key(); }
+                                                        }
+
+                                                        ActionButton {
+                                                            text: @tr("Clear");
+                                                            clicked => { root.new-step-keys = ""; root.new-step-keys-label = ""; }
+                                                        }
+                                                    }
+                                                }
+
+                                                if root.new-step-kind == "text": LineEdit {
+                                                    text <=> root.new-step-text;
+                                                    placeholder-text: @tr("Text to type");
+                                                }
+
+                                                if root.new-step-kind == "display": LineEdit {
+                                                    text <=> root.new-step-text;
+                                                    placeholder-text: @tr("Screen lines, separated by |");
+                                                }
+
+                                                if root.new-step-kind == "wait": HorizontalLayout {
+                                                    spacing: 8px;
+
+                                                    SpinBox {
+                                                        horizontal-stretch: 1;
+                                                        minimum: 0;
+                                                        maximum: 600000;
+                                                        step-size: 50;
+                                                        value <=> root.new-step-wait;
+                                                    }
+
+                                                    Text {
+                                                        text: "ms";
+                                                        color: Theme.text-muted;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+
+                                                HorizontalLayout {
+                                                    alignment: start;
+
+                                                    ActionButton {
+                                                        text: @tr("Add step");
+                                                        primary: true;
+                                                        clicked => { root.add-macro-step(); }
+                                                    }
+                                                }
                                             }
                                         }
 
