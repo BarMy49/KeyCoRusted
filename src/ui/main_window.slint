@@ -665,6 +665,11 @@ export component MainWindow inherits Window {
 
     in-out property <[string]> discord-values;
     in-out property <string> discord-value: "";
+    in-out property <string> discord-response: "Default";
+    property <bool> discord-value-has-state: root.discord-value != "discord-volume-up"
+        && root.discord-value != "discord-volume-down"
+        && root.discord-value != "discord-output-up"
+        && root.discord-value != "discord-output-down";
 
     in-out property <bool> presence-enabled: false;
     in-out property <string> presence-client-id: "";
@@ -1189,12 +1194,27 @@ export component MainWindow inherits Window {
                                             }
                                         }
 
-                                        if root.action-kind == "discord"
-                                            && root.discord-value != "discord-volume-up"
-                                            && root.discord-value != "discord-volume-down"
-                                            && root.discord-value != "discord-output-up"
-                                            && root.discord-value != "discord-output-down": Field {
-                                            label: "Status images (optional)";
+                                        if root.action-kind == "discord": Field {
+                                            label: "Screen response";
+
+                                            if root.discord-value-has-state: ComboBox {
+                                                model: ["Default", "Custom images"];
+                                                current-value <=> root.discord-response;
+                                            }
+
+                                            Caption {
+                                                text: !root.discord-value-has-state
+                                                    ? "Shows the new Discord volume once Discord confirms the change."
+                                                    : root.discord-response == "Custom images"
+                                                        ? "Shows your picture for the new state once Discord confirms the change. Use 128 × 32 high-contrast pictures; an empty field shows the default text."
+                                                        : "Shows MUTED, DEAFENED or UNMUTED (or the changed setting) once Discord confirms the change.";
+                                                font-size: Theme.font-sm;
+                                            }
+                                        }
+
+                                        if root.action-kind == "discord" && root.discord-value-has-state
+                                            && root.discord-response == "Custom images": Field {
+                                            label: "Images";
 
                                             HorizontalLayout {
                                                 spacing: 8px;
@@ -1234,11 +1254,6 @@ export component MainWindow inherits Window {
                                                         clicked => { root.browse-toggle-image-off(); }
                                                     }
                                                 }
-                                            }
-
-                                            Caption {
-                                                text: "Shown instead of the status text once Discord confirms the change. Use 128 × 32 high-contrast pictures.";
-                                                font-size: Theme.font-sm;
                                             }
                                         }
 
@@ -1304,9 +1319,22 @@ export component MainWindow inherits Window {
                                             }
                                         }
 
-                                        Divider { }
+                                        if root.action-kind == "volume" || root.action-kind == "media": Field {
+                                            label: "Screen response";
 
-                                        Field {
+                                            Caption {
+                                                text: root.action-kind == "volume"
+                                                    ? "Shows the current system volume bar."
+                                                    : "Shows the currently playing media.";
+                                                font-size: Theme.font-sm;
+                                            }
+                                        }
+
+                                        if root.action-kind != "volume" && root.action-kind != "media"
+                                            && root.action-kind != "discord": Divider { }
+
+                                        if root.action-kind != "volume" && root.action-kind != "media"
+                                            && root.action-kind != "discord": Field {
                                             label: "Display response";
 
                                             ComboBox {

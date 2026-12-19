@@ -927,6 +927,16 @@ fn load_action_into_widgets(ui: &MainWindow, action: &Action) {
     }
     ui.set_toggle_action_on(action.action_on.into());
     ui.set_toggle_action_off(action.action_off.into());
+    ui.set_discord_response(
+        if action.kind == ACTION_DISCORD
+            && (!action.image_on.trim().is_empty() || !action.image_off.trim().is_empty())
+        {
+            DISCORD_RESPONSE_CUSTOM
+        } else {
+            DISCORD_RESPONSE_DEFAULT
+        }
+        .into(),
+    );
     ui.set_toggle_image_on(action.image_on.into());
     ui.set_toggle_image_off(action.image_off.into());
     ui.set_display_kind(action.display.into());
@@ -942,7 +952,22 @@ fn build_action_from_widgets(ui: &MainWindow) -> Action {
         ACTION_TOGGLE => String::new(),
         _ => ui.get_action_value().to_string(),
     };
-    let display = valid_or(&ui.get_display_kind(), actions::DISPLAY_TYPES, DISPLAY_NONE);
+    // Volume, media and Discord actions always show their own status; only a Discord toggle
+    // can swap the default text for the person's own pictures.
+    let display = match kind.as_str() {
+        ACTION_VOLUME => DISPLAY_VOLUME.to_owned(),
+        ACTION_MEDIA => DISPLAY_MEDIA.to_owned(),
+        ACTION_DISCORD => DISPLAY_DISCORD.to_owned(),
+        _ => valid_or(&ui.get_display_kind(), actions::DISPLAY_TYPES, DISPLAY_NONE),
+    };
+    let keep_images = match kind.as_str() {
+        ACTION_DISCORD => {
+            ui.get_discord_response() == DISCORD_RESPONSE_CUSTOM
+                && !value.contains("volume")
+                && !value.contains("output")
+        }
+        _ => true,
+    };
     Action {
         kind: valid_or(
             &ui.get_action_kind(),
@@ -959,10 +984,21 @@ fn build_action_from_widgets(ui: &MainWindow) -> Action {
         state: false,
         action_on: ui.get_toggle_action_on().to_string(),
         action_off: ui.get_toggle_action_off().to_string(),
-        image_on: ui.get_toggle_image_on().to_string(),
-        image_off: ui.get_toggle_image_off().to_string(),
+        image_on: if keep_images {
+            ui.get_toggle_image_on().to_string()
+        } else {
+            String::new()
+        },
+        image_off: if keep_images {
+            ui.get_toggle_image_off().to_string()
+        } else {
+            String::new()
+        },
     }
 }
+
+const DISCORD_RESPONSE_DEFAULT: &str = "Default";
+const DISCORD_RESPONSE_CUSTOM: &str = "Custom images";
 
 fn valid_or(value: &str, valid: &[&str], fallback: &str) -> String {
     if valid.contains(&value) {
