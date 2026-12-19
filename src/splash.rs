@@ -152,11 +152,12 @@ pub fn time_info(locale: &Locale) -> TimeInfo {
     }
 }
 
+/// The lines of the "Clock and date text" splash: the time first, then the date and the
+/// weekday. The text renderer shows as many of them as fit at the chosen font size.
 pub fn clock_lines(info: &TimeInfo) -> Vec<String> {
     vec![
-        "     KEYCO".into(),
-        format!("   {}", info.time),
-        format!("  {}", info.date),
+        info.time.clone(),
+        info.date.chars().take(16).collect(),
         info.weekday.chars().take(16).collect(),
     ]
 }
@@ -326,26 +327,52 @@ pub fn text_buffer(
     let font_size = font_size.clamp(8, 24) as f32;
     let line_spacing = line_spacing.min(8) as i32;
     let font = load_font(font_size as u32, true)?;
-    let mut image = GrayImage::new(DISPLAY_WIDTH as u32, DISPLAY_HEIGHT as u32);
-    let mut y = 0i32;
-    for line in lines {
-        if y + font_size as i32 > DISPLAY_HEIGHT as i32 {
+    let center = alignment == "center";
+    let width = DISPLAY_WIDTH as i32;
+    let height = DISPLAY_HEIGHT as i32;
+
+    // Keep only the lines that fit on the screen at this size.
+    let lines: Vec<String> = lines
+        .iter()
+        .map(|line| line.trim().chars().take(DISPLAY_TEXT_MAX_CHARS).collect())
+        .collect();
+    let mut shown = 0;
+    let mut block_height = 0;
+    for index in 0..lines.len() {
+        let next = block_height + if index > 0 { line_spacing } else { 0 } + font_size as i32;
+        if next > height {
             break;
         }
-        let text: String = line.chars().take(DISPLAY_TEXT_MAX_CHARS).collect();
-        let x = if alignment == "center" {
-            ((DISPLAY_WIDTH as i32 - text_width(&text, &font, font_size) as i32) / 2).max(0)
+        block_height = next;
+        shown += 1;
+    }
+
+    let mut image = GrayImage::new(DISPLAY_WIDTH as u32, DISPLAY_HEIGHT as u32);
+    let mut y = if center {
+        (height - block_height) / 2
+    } else {
+        0
+    };
+    for text in lines.iter().take(shown) {
+        // A line wider than the screen is drawn smaller so it is not cut off.
+        let mut size = font_size;
+        while size > 8.0 && text_width(text, &font, size) as i32 > width {
+            size -= 1.0;
+        }
+        let x = if center {
+            ((width - text_width(text, &font, size) as i32) / 2).max(0)
         } else {
             0
         };
+        let y_offset = ((font_size - size) / 2.0) as i32;
         draw_text_mut(
             &mut image,
             Luma([255]),
             x,
-            y,
-            PxScale::from(font_size),
+            y + y_offset,
+            PxScale::from(size),
             &font,
-            &text,
+            text,
         );
         y += font_size as i32 + line_spacing;
     }
@@ -523,6 +550,43 @@ mod tests {
             render_template("{time_short} | {cpu}", &info),
             vec!["12:34", "{cpu}"]
         );
+    }
+
+    #[test]
+    fn clock_and_date_text_shows_time_and_date_centered() {
+        let info = TimeInfo {
+            time: "12:34:56".into(),
+            time_short: "12:34".into(),
+            date: "01.02.2026".into(),
+            date_short: "01.02".into(),
+            weekday: "Monday".into(),
+            weekday_short: "Mon".into(),
+            second: 56,
+            month_short: "Feb".into(),
+        };
+        let lines = clock_lines(&info);
+        assert_eq!(lines[0], "12:34:56");
+        assert_eq!(lines[1], "01.02.2026");
+
+        let lit = |buffer: &[u8], x: usize, y: usize| {
+            buffer[x + (y / 8) * DISPLAY_WIDTH] & (1 << (y & 7)) != 0
+        };
+        let buffer = text_buffer(&lines, 15, "center", 2).unwrap();
+        // Two 15 px lines fit; each is centered on its own.
+        for rows in [0..16, 16..32] {
+            let columns: Vec<usize> = (0..DISPLAY_WIDTH)
+                .filter(|&x| rows.clone().any(|y| lit(&buffer, x, y)))
+                .collect();
+            let (left, right) = (columns[0], DISPLAY_WIDTH - 1 - columns[columns.len() - 1]);
+            assert!(
+                left.abs_diff(right) <= 3,
+                "line not centered: {left} vs {right}"
+            );
+            assert!(left > 10, "line starts at the left edge");
+        }
+        // A smaller font fits the weekday as well.
+        let small = text_buffer(&lines, 9, "center", 1).unwrap();
+        assert!((24..32).any(|y| (0..DISPLAY_WIDTH).any(|x| lit(&small, x, y))));
     }
 
     #[test]
