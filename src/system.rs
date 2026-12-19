@@ -220,14 +220,16 @@ fn oled_line(value: &str) -> String {
 }
 
 fn playback_label(value: &str, locale: &Locale) -> String {
-    match value
-        .trim()
-        .rsplit('.')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase()
-        .as_str()
+    let value = value.trim();
+    // Accept "Playing", "PlaybackStatus.Playing", "4" and "...PlaybackStatus(4)".
+    let value = match value
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once('('))
     {
+        Some((_, number)) => number,
+        None => value.rsplit('.').next().unwrap_or(""),
+    };
+    match value.to_ascii_lowercase().as_str() {
         "0" | "closed" => locale.text("closed").into(),
         "1" | "opened" => locale.text("open").into(),
         "2" | "changing" => locale.text("loading").into(),
@@ -359,7 +361,18 @@ fn windows_media_status_once(deadline: Instant) -> windows::core::Result<MediaSt
     };
     let properties = wait_operation(session.TryGetMediaPropertiesAsync()?, deadline)?;
     let playback = session.GetPlaybackInfo()?.PlaybackStatus()?;
-    let status = format!("{playback:?}");
+    // The Debug form of this enum is "GlobalSystemMediaTransportControlsSessionPlaybackStatus(4)",
+    // which no label matches, so store the state name instead.
+    let status = match playback.0 {
+        0 => "Closed",
+        1 => "Opened",
+        2 => "Changing",
+        3 => "Stopped",
+        4 => "Playing",
+        5 => "Paused",
+        _ => "",
+    }
+    .to_owned();
     Ok(MediaStatus {
         title: properties.Title()?.to_string(),
         artist: properties.Artist()?.to_string(),
@@ -493,6 +506,30 @@ mod tests {
             )[1],
             "UNAVAILABLE"
         );
+    }
+
+    #[test]
+    fn playing_media_shows_the_play_icon() {
+        let locale = Locale::default();
+        for (state, icon) in [
+            ("Playing", MediaIcon::Play),
+            (
+                "GlobalSystemMediaTransportControlsSessionPlaybackStatus(4)",
+                MediaIcon::Play,
+            ),
+            ("Paused", MediaIcon::Pause),
+            ("5", MediaIcon::Pause),
+            ("Stopped", MediaIcon::Stop),
+        ] {
+            let status = MediaStatus {
+                title: "Song".into(),
+                artist: "Band".into(),
+                status: state.into(),
+                available: true,
+                error: String::new(),
+            };
+            assert_eq!(media_screen(&status, &locale).icon, icon, "{state}");
+        }
     }
 
     #[test]
