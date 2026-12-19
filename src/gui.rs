@@ -481,19 +481,23 @@ fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
     }
 
     let weak = ui.as_weak();
-    let app = state.clone();
     ui.on_load_splash_image(move || {
+        let weak = weak.clone();
+        pick_file_in_background("PNG images", &["png"], move |path| {
+            if let Some(window) = weak.upgrade() {
+                window.invoke_splash_image_chosen(path.display().to_string().into());
+            }
+        });
+    });
+
+    let weak = ui.as_weak();
+    let app = state.clone();
+    ui.on_splash_image_chosen(move |path| {
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("PNG images", &["png"])
-            .pick_file()
-        else {
-            return;
-        };
-        let result = splash::open_image(&path.to_string_lossy())
-            .and_then(|image| splash::image_to_oled_buffer(&image, true));
+        let result =
+            splash::open_image(&path).and_then(|image| splash::image_to_oled_buffer(&image, true));
         match result {
             Ok(buffer) => {
                 app.borrow()
@@ -1008,16 +1012,51 @@ fn short_value(value: &str, limit: usize) -> String {
     format!("{}...", value.chars().take(limit - 3).collect::<String>())
 }
 
-fn browse_image(ui: &MainWindow, field: u8) {
-    let Some(path) = rfd::FileDialog::new()
-        .add_filter(
-            "Images",
-            &["png", "gif", "ppm", "pgm", "jpg", "jpeg", "bmp"],
-        )
-        .pick_file()
-    else {
+static FILE_DIALOG_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Opens a file picker on its own thread and hands the chosen file to `chosen` on the UI
+/// thread. A dialog shown from the UI thread runs its own message loop there, and with some
+/// shell file-dialog replacements that loop spins on the blocked Slint window's paint messages
+/// and the app hangs with an invisible dialog.
+fn pick_file_in_background(
+    filter_name: &'static str,
+    extensions: &'static [&'static str],
+    chosen: impl FnOnce(std::path::PathBuf) + Send + 'static,
+) {
+    use std::sync::atomic::Ordering;
+    if FILE_DIALOG_OPEN.swap(true, Ordering::SeqCst) {
         return;
-    };
+    }
+    let spawned = std::thread::Builder::new()
+        .name("keycorusted-file-dialog".into())
+        .spawn(move || {
+            let path = rfd::FileDialog::new()
+                .add_filter(filter_name, extensions)
+                .pick_file();
+            FILE_DIALOG_OPEN.store(false, Ordering::SeqCst);
+            if let Some(path) = path {
+                let _ = slint::invoke_from_event_loop(move || chosen(path));
+            }
+        });
+    if spawned.is_err() {
+        FILE_DIALOG_OPEN.store(false, Ordering::SeqCst);
+    }
+}
+
+fn browse_image(ui: &MainWindow, field: u8) {
+    let weak = ui.as_weak();
+    pick_file_in_background(
+        "Images",
+        &["png", "gif", "ppm", "pgm", "jpg", "jpeg", "bmp"],
+        move |path| {
+            if let Some(window) = weak.upgrade() {
+                set_browsed_image(&window, field, &path);
+            }
+        },
+    );
+}
+
+fn set_browsed_image(ui: &MainWindow, field: u8, path: &std::path::Path) {
     match field {
         0 => {
             ui.set_display_kind(DISPLAY_IMAGE.into());
