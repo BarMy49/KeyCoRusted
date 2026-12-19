@@ -226,7 +226,7 @@ OLED preview shows the desktop's intended content. Firmware acknowledgements and
 | Mode | Content |
 | --- | --- |
 | `static` | Previously converted image stored in `splash.bin`. |
-| `clock` | Dedicated graphical clock/date rendering. |
+| `clock` | Large `HH:MM` across the whole 0.91" screen, with a bar along the bottom that fills over each minute. Use `text` or `custom` to show the date. |
 | `text` | Built-in time/date text rendered with configurable font and spacing. |
 | `custom` | User template rendered with configurable font and spacing. |
 

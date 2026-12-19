@@ -3,7 +3,7 @@ use std::{fs, path::Path};
 use ab_glyph::{FontArc, PxScale};
 use chrono::{Datelike, Local, Timelike};
 use image::{DynamicImage, GenericImageView, GrayImage, ImageBuffer, Luma, RgbaImage};
-use imageproc::drawing::{draw_line_segment_mut, draw_text_mut, text_size};
+use imageproc::drawing::{draw_text_mut, text_size};
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{DISPLAY_BUFFER_SIZE, DISPLAY_HEIGHT, DISPLAY_TEXT_MAX_CHARS, DISPLAY_WIDTH};
@@ -116,6 +116,7 @@ pub struct TimeInfo {
     pub date: String,
     pub date_short: String,
     pub weekday: String,
+    pub second: u32,
 }
 
 pub fn time_info() -> TimeInfo {
@@ -126,6 +127,7 @@ pub fn time_info() -> TimeInfo {
         date: format!("{:02}.{:02}.{:04}", now.day(), now.month(), now.year()),
         date_short: format!("{:02}/{:02}", now.day(), now.month()),
         weekday: now.format("%A").to_string(),
+        second: now.second(),
     }
 }
 
@@ -161,44 +163,62 @@ pub fn render_template(template: &str, info: &TimeInfo) -> Vec<String> {
         .collect()
 }
 
+/// The clock splash, sized for a 0.91" 128 × 32 OLED: HH:MM in digits about 24 px tall
+/// across the screen, with a bar along the bottom edge that fills up over each minute.
+/// Small text is unreadable at this size, so the date is left to the text and custom modes.
 pub fn clock_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
+    const BAR_TOP: u32 = 30;
+    let font = load_font(40, true)?;
+    let digits = fitted_text(
+        &info.time_short,
+        &font,
+        DISPLAY_WIDTH as u32 - 4,
+        BAR_TOP - 3,
+    );
     let mut image = GrayImage::new(DISPLAY_WIDTH as u32, DISPLAY_HEIGHT as u32);
-    let time_font = load_font(16, true)?;
-    let date_font = load_font(10, true)?;
-    let footer_font = load_font(9, false)?;
-    let time_width = text_width(&info.time, &time_font, 16.0);
-    let date_width = text_width(&info.date, &date_font, 10.0);
-    draw_text_mut(
-        &mut image,
-        Luma([255]),
-        ((DISPLAY_WIDTH as i32 - time_width as i32) / 2).max(0),
-        0,
-        PxScale::from(16.0),
-        &time_font,
-        &info.time,
-    );
-    draw_text_mut(
-        &mut image,
-        Luma([255]),
-        ((DISPLAY_WIDTH as i32 - date_width as i32) / 2).max(0),
-        16,
-        PxScale::from(10.0),
-        &date_font,
-        &info.date,
-    );
-    draw_line_segment_mut(&mut image, (0.0, 26.0), (127.0, 26.0), Luma([255]));
-    let footer = format!("{}  KEYPAD", info.weekday.to_uppercase());
-    let footer_width = text_width(&footer, &footer_font, 9.0);
-    draw_text_mut(
-        &mut image,
-        Luma([255]),
-        ((DISPLAY_WIDTH as i32 - footer_width as i32) / 2).max(0),
-        27,
-        PxScale::from(9.0),
-        &footer_font,
-        &footer,
-    );
+    let x = (DISPLAY_WIDTH as u32 - digits.width()) / 2;
+    let y = (BAR_TOP - 1).saturating_sub(digits.height()) / 2;
+    image::imageops::overlay(&mut image, &digits, x as i64, y as i64);
+    let filled = (info.second.min(59) + 1) * DISPLAY_WIDTH as u32 / 60;
+    for bar_y in BAR_TOP..DISPLAY_HEIGHT as u32 {
+        for bar_x in 0..filled {
+            image.put_pixel(bar_x, bar_y, Luma([255]));
+        }
+    }
     Ok(image_to_buffer(&image))
+}
+
+/// Renders `text` at the largest size whose lit pixels fit in `max_width` × `max_height`,
+/// cropped to those pixels. Font metrics put a lot of empty space above digits, so fitting
+/// the drawn pixels rather than the font size is what makes the digits fill the screen.
+fn fitted_text(text: &str, font: &FontArc, max_width: u32, max_height: u32) -> GrayImage {
+    let mut best = GrayImage::new(1, 1);
+    for size in (8..=64).rev() {
+        let scale = PxScale::from(size as f32);
+        let (width, _) = text_size(scale, font, text);
+        let mut canvas = GrayImage::new(width + 8, size * 2);
+        draw_text_mut(&mut canvas, Luma([255]), 4, 0, scale, font, text);
+        let lit = canvas
+            .enumerate_pixels()
+            .filter(|(_, _, pixel)| pixel[0] >= 128)
+            .map(|(x, y, _)| (x, y));
+        let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
+        for (x, y) in lit {
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x);
+            bottom = bottom.max(y);
+        }
+        if left > right {
+            continue;
+        }
+        let (width, height) = (right - left + 1, bottom - top + 1);
+        best = image::imageops::crop_imm(&canvas, left, top, width, height).to_image();
+        if width <= max_width && height <= max_height {
+            break;
+        }
+    }
+    best
 }
 
 pub fn text_buffer(
@@ -399,11 +419,55 @@ mod tests {
             date: "01.02.2026".into(),
             date_short: "01/02".into(),
             weekday: "Monday".into(),
+            second: 56,
         };
         assert_eq!(
             render_template("{time_short} | {cpu}", &info),
             vec!["12:34", "{cpu}"]
         );
+    }
+
+    #[test]
+    fn clock_digits_fill_the_screen_and_the_bar_tracks_seconds() {
+        let info = |second| TimeInfo {
+            time: format!("21:49:{second:02}"),
+            time_short: "21:49".into(),
+            date: "19.12.2026".into(),
+            date_short: "19/12".into(),
+            weekday: "Saturday".into(),
+            second,
+        };
+        let Ok(buffer) = clock_buffer(&info(29)) else {
+            return; // No Windows fonts on this machine.
+        };
+        let lit = |x: usize, y: usize| buffer[x + (y / 8) * DISPLAY_WIDTH] & (1 << (y & 7)) != 0;
+        let rows: Vec<usize> = (0..30)
+            .filter(|&y| (0..DISPLAY_WIDTH).any(|x| lit(x, y)))
+            .collect();
+        let columns: Vec<usize> = (0..DISPLAY_WIDTH)
+            .filter(|&x| (0..30).any(|y| lit(x, y)))
+            .collect();
+        assert!(
+            rows.last().unwrap() - rows[0] >= 20,
+            "digits too short: {rows:?}"
+        );
+        assert!(
+            columns.last().unwrap() - columns[0] >= 90,
+            "digits too narrow"
+        );
+        assert!(
+            lit(63, 31) && !lit(64, 31),
+            "half a minute fills half the bar"
+        );
+        if let Ok(path) = std::env::var("KEYCORUSTED_CLOCK_PREVIEW") {
+            let mut preview = GrayImage::new(DISPLAY_WIDTH as u32 * 4, DISPLAY_HEIGHT as u32 * 4);
+            for (x, y, pixel) in preview.enumerate_pixels_mut() {
+                if lit(x as usize / 4, y as usize / 4) {
+                    *pixel = Luma([255]);
+                }
+            }
+            preview.save(path).unwrap();
+        }
     }
 
     #[test]
