@@ -265,9 +265,10 @@ component KeyButton {
     in-out property <int> key-num;
     in-out property <bool> pressed;
     callback clicked();
+    in property <length> size: 74px;
 
-    width: 74px;
-    height: 74px;
+    width: root.size;
+    height: root.size;
     horizontal-stretch: 0;
     vertical-stretch: 0;
     accessible-role: button;
@@ -800,10 +801,26 @@ export component MainWindow inherits Window {
     icon: @image-url("icon_win.png");
     preferred-width: 1080px;
     preferred-height: 670px;
-    min-width: 1080px;
-    min-height: 670px;
-    max-width: 1080px;
-    max-height: 670px;
+    min-width: 960px;
+    min-height: 560px;
+
+    // The device panel scales with the window: keys grow with the height, limited so the
+    // panel takes at most about a third of the width.
+    // Set from size-change handlers, not a binding: the panel's size feeds the window's own
+    // layout, so binding it to the window size would be a loop.
+    property <length> key-size: 74px;
+    property <length> oled-height: root.key-size * 1.57;
+    property <length> actions-list-width: 250px;
+    function fit-to-window() {
+        root.key-size = clamp(
+            min((root.height - 304px) / 4.57, (root.width * 0.34 - 66px) / 4),
+            56px,
+            110px);
+        root.actions-list-width = clamp((root.width - root.key-size * 4 - 160px) * 0.36, 200px, 360px);
+    }
+    init => { root.fit-to-window(); }
+    changed width => { root.fit-to-window(); }
+    changed height => { root.fit-to-window(); }
 
     background: Theme.bg;
     default-font-size: Theme.font-md;
@@ -1105,7 +1122,7 @@ export component MainWindow inherits Window {
 
             // Left: live device preview
             left-panel := Rectangle {
-                width: 362px;
+                width: root.key-size * 4 + 66px;
                 horizontal-stretch: 0;
                 border-radius: Theme.radius-lg;
                 border-width: 1px;
@@ -1154,7 +1171,7 @@ export component MainWindow inherits Window {
 
                     // OLED screen
                     Rectangle {
-                        height: 116px;
+                        height: root.oled-height;
                         vertical-stretch: 0;
                         border-radius: Theme.radius-lg;
                         border-width: 1px;
@@ -1191,24 +1208,28 @@ export component MainWindow inherits Window {
 
                             key-1 := KeyButton {
                                 key-num: 1;
+                                size: root.key-size;
                                 pressed: root.key-1-pressed;
                                 clicked => { root.key-clicked(1); }
                             }
 
                             key-2 := KeyButton {
                                 key-num: 2;
+                                size: root.key-size;
                                 pressed: root.key-2-pressed;
                                 clicked => { root.key-clicked(2); }
                             }
 
                             key-3 := KeyButton {
                                 key-num: 3;
+                                size: root.key-size;
                                 pressed: root.key-3-pressed;
                                 clicked => { root.key-clicked(3); }
                             }
 
                             key-4 := KeyButton {
                                 key-num: 4;
+                                size: root.key-size;
                                 pressed: root.key-4-pressed;
                                 clicked => { root.key-clicked(4); }
                             }
@@ -1220,24 +1241,28 @@ export component MainWindow inherits Window {
 
                             key-5 := KeyButton {
                                 key-num: 5;
+                                size: root.key-size;
                                 pressed: root.key-5-pressed;
                                 clicked => { root.key-clicked(5); }
                             }
 
                             key-6 := KeyButton {
                                 key-num: 6;
+                                size: root.key-size;
                                 pressed: root.key-6-pressed;
                                 clicked => { root.key-clicked(6); }
                             }
 
                             key-7 := KeyButton {
                                 key-num: 7;
+                                size: root.key-size;
                                 pressed: root.key-7-pressed;
                                 clicked => { root.key-clicked(7); }
                             }
 
                             key-8 := KeyButton {
                                 key-num: 8;
+                                size: root.key-size;
                                 pressed: root.key-8-pressed;
                                 clicked => { root.key-clicked(8); }
                             }
@@ -1249,24 +1274,28 @@ export component MainWindow inherits Window {
 
                             key-9 := KeyButton {
                                 key-num: 9;
+                                size: root.key-size;
                                 pressed: root.key-9-pressed;
                                 clicked => { root.key-clicked(9); }
                             }
 
                             key-10 := KeyButton {
                                 key-num: 10;
+                                size: root.key-size;
                                 pressed: root.key-10-pressed;
                                 clicked => { root.key-clicked(10); }
                             }
 
                             key-11 := KeyButton {
                                 key-num: 11;
+                                size: root.key-size;
                                 pressed: root.key-11-pressed;
                                 clicked => { root.key-clicked(11); }
                             }
 
                             key-12 := KeyButton {
                                 key-num: 12;
+                                size: root.key-size;
                                 pressed: root.key-12-pressed;
                                 clicked => { root.key-clicked(12); }
                             }
@@ -1703,7 +1732,7 @@ export component MainWindow inherits Window {
 
                             // Assigned actions list
                             Rectangle {
-                                width: 250px;
+                                width: root.actions-list-width;
                                 horizontal-stretch: 0;
                                 border-radius: Theme.radius-lg;
                                 border-width: 1px;
