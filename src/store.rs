@@ -61,6 +61,10 @@ pub struct AppSettings {
     #[serde(default = "default_connect_on_start")]
     pub connect_on_start: bool,
     pub presence: PresenceSettings,
+    /// Keypad screen language: "system" (follow Windows), "english" or "polish".
+    pub screen_language: String,
+    /// Keypad screen date format: "system" (follow Windows) or a pattern such as dd.MM.yyyy.
+    pub date_format: String,
 }
 
 fn default_connect_on_start() -> bool {
@@ -74,6 +78,8 @@ impl Default for AppSettings {
             port: None,
             connect_on_start: true,
             presence: PresenceSettings::default(),
+            screen_language: "system".into(),
+            date_format: "system".into(),
         }
     }
 }

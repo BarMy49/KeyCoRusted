@@ -80,6 +80,8 @@ pub enum EngineCommand {
     ToggleConnection(Option<String>),
     RefreshPorts,
     SetAutoReconnect(bool),
+    /// Screen language and date format settings, as stored in settings.json.
+    SetLocale(String, String),
     SetAction(String, Action),
     ClearAction(String),
     RunAction(Action),
@@ -218,6 +220,8 @@ struct EngineActor {
     completed_key_one_taps: VecDeque<PendingKeyOneTap>,
     store: ActionStore,
     splash_config: SplashConfig,
+    /// (language, date format) settings; "system" parts are resolved from Windows when used.
+    locale_settings: (String, String),
     data_dir: PathBuf,
     in_splash_mode: bool,
     next_splash: Option<Instant>,
@@ -276,6 +280,7 @@ impl EngineActor {
             completed_key_one_taps: VecDeque::new(),
             store,
             splash_config,
+            locale_settings: ("system".into(), "system".into()),
             data_dir,
             in_splash_mode: false,
             next_splash: None,
@@ -357,6 +362,12 @@ impl EngineActor {
                 }
             }
             EngineCommand::RefreshPorts => self.refresh_ports(),
+            EngineCommand::SetLocale(language, date_format) => {
+                self.locale_settings = (language, date_format);
+                if self.in_splash_mode {
+                    self.send_splash();
+                }
+            }
             EngineCommand::SetAutoReconnect(enabled) => {
                 self.auto_reconnect = enabled;
                 if !enabled {
@@ -1216,8 +1227,12 @@ impl EngineActor {
                 let lines = self
                     .discord
                     .as_ref()
-                    .and_then(|client| discord_status_lines("discord-mute", &client.voice_settings))
-                    .unwrap_or_else(|| vec!["DISCORD".into(), "NOT SIGNED IN".into()]);
+                    .and_then(|client| {
+                        discord_status_lines("discord-mute", &client.voice_settings, &self.locale())
+                    })
+                    .unwrap_or_else(|| {
+                        vec!["DISCORD".into(), self.locale().text("not_signed_in").into()]
+                    });
                 self.send_text(lines);
             }
             _ => {}
@@ -1237,6 +1252,7 @@ impl EngineActor {
         self.status_in_flight = true;
         let sender = self.sender.clone();
         let is_media = kind == DISPLAY_MEDIA;
+        let locale = self.locale();
         match thread::Builder::new()
             .name("keycorusted-status".into())
             .spawn(move || {
@@ -1244,9 +1260,9 @@ impl EngineActor {
                     thread::sleep(Duration::from_millis(300));
                 }
                 let lines = if is_media {
-                    system::media_display_lines(&system::media_status())
+                    system::media_display_lines(&system::media_status(), &locale)
                 } else {
-                    system::volume_display_lines(&system::volume_status())
+                    system::volume_display_lines(&system::volume_status(), &locale)
                 };
                 let _ = sender.send(EngineCommand::SystemStatusReady(sequence, lines));
             }) {
@@ -1332,21 +1348,22 @@ impl EngineActor {
             return;
         }
         self.display_sequence = self.display_sequence.wrapping_add(1);
+        let time = splash::time_info(&self.locale());
         let buffer = match self.splash_config.mode.as_str() {
             SPLASH_MODE_STATIC => Ok(splash::load_buffer(&self.data_dir.join("splash.bin"))),
-            SPLASH_MODE_CLOCK => splash::clock_buffer(&splash::time_info()).map(Some),
+            SPLASH_MODE_CLOCK => splash::clock_buffer(&time).map(Some),
             splash::SPLASH_MODE_DATE_TIME => {
-                splash::date_time_buffer(&splash::time_info(), &self.splash_config).map(Some)
+                splash::date_time_buffer(&time, &self.splash_config).map(Some)
             }
             SPLASH_MODE_TEXT => splash::text_buffer(
-                &splash::clock_lines(&splash::time_info()),
+                &splash::clock_lines(&time),
                 self.splash_config.font_size,
                 &self.splash_config.alignment,
                 self.splash_config.line_spacing,
             )
             .map(Some),
             SPLASH_MODE_CUSTOM => splash::text_buffer(
-                &splash::render_template(&self.splash_config.template, &splash::time_info()),
+                &splash::render_template(&self.splash_config.template, &time),
                 self.splash_config.font_size,
                 &self.splash_config.alignment,
                 self.splash_config.line_spacing,
@@ -1367,6 +1384,10 @@ impl EngineActor {
                 let _ = self.send_json(&message);
             }
         }
+    }
+
+    fn locale(&self) -> crate::i18n::Locale {
+        crate::i18n::Locale::from_settings(&self.locale_settings.0, &self.locale_settings.1)
     }
 
     fn render_display_lines(&self, lines: Vec<String>) -> Vec<String> {
@@ -1588,7 +1609,7 @@ impl EngineActor {
                 return true;
             }
         }
-        match discord_status_lines(&value, settings) {
+        match discord_status_lines(&value, settings, &self.locale()) {
             Some(lines) => {
                 self.send_text(lines);
                 true

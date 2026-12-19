@@ -714,6 +714,11 @@ export component MainWindow inherits Window {
 
     in-out property <bool> connect-on-start: true;
     in-out property <bool> start-minimized: false;
+    in-out property <[string]> screen-languages;
+    in-out property <int> screen-language-index: 0;
+    in-out property <[string]> date-formats;
+    in-out property <int> date-format-index: 0;
+    in-out property <string> locale-preview: "";
 
     // Which page of the right-hand panel is showing (0 actions, 1 settings, 2 log).
     in-out property <int> current-tab: 0;
@@ -1534,6 +1539,42 @@ export component MainWindow inherits Window {
                                             checked <=> root.start-minimized;
                                             toggled => { root.settings-changed(); }
                                         }
+                                    }
+                                }
+
+                                Card {
+                                    title: "Keypad language and date";
+                                    subtitle: "Used for every splash screen and for the volume, media and Discord text on the keypad.";
+
+                                    HorizontalLayout {
+                                        spacing: 12px;
+
+                                        Field {
+                                            label: "Language";
+                                            horizontal-stretch: 1;
+
+                                            ComboBox {
+                                                model: root.screen-languages;
+                                                current-index <=> root.screen-language-index;
+                                                selected => { root.settings-changed(); }
+                                            }
+                                        }
+
+                                        Field {
+                                            label: "Date format";
+                                            horizontal-stretch: 1;
+
+                                            ComboBox {
+                                                model: root.date-formats;
+                                                current-index <=> root.date-format-index;
+                                                selected => { root.settings-changed(); }
+                                            }
+                                        }
+                                    }
+
+                                    Caption {
+                                        text: root.locale-preview;
+                                        font-size: Theme.font-sm;
                                     }
                                 }
 

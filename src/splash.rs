@@ -1,11 +1,12 @@
 use std::{fs, path::Path};
 
 use ab_glyph::{FontArc, PxScale};
-use chrono::{Datelike, Local, Timelike};
+use chrono::{Local, Timelike};
 use image::{DynamicImage, GenericImageView, GrayImage, ImageBuffer, Luma, RgbaImage};
 use imageproc::drawing::{draw_text_mut, text_size};
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::Locale;
 use crate::protocol::{DISPLAY_BUFFER_SIZE, DISPLAY_HEIGHT, DISPLAY_TEXT_MAX_CHARS, DISPLAY_WIDTH};
 
 pub const SPLASH_MODE_STATIC: &str = "static";
@@ -129,21 +130,25 @@ pub struct TimeInfo {
     pub date: String,
     pub date_short: String,
     pub weekday: String,
+    pub weekday_short: String,
     pub second: u32,
-    /// Three-letter month name, such as Dec.
+    /// Short month name, such as Dec or Gru.
     pub month_short: String,
 }
 
-pub fn time_info() -> TimeInfo {
+/// The current time, with dates and names in the screen's language and date format.
+pub fn time_info(locale: &Locale) -> TimeInfo {
     let now = Local::now();
+    let today = now.date_naive();
     TimeInfo {
         time: format!("{:02}:{:02}:{:02}", now.hour(), now.minute(), now.second()),
         time_short: format!("{:02}:{:02}", now.hour(), now.minute()),
-        date: format!("{:02}.{:02}.{:04}", now.day(), now.month(), now.year()),
-        date_short: format!("{:02}/{:02}", now.day(), now.month()),
-        weekday: now.format("%A").to_string(),
+        date: locale.date(today),
+        date_short: locale.date_short(today),
+        weekday: locale.weekday(today).into(),
+        weekday_short: locale.weekday_short(today).into(),
         second: now.second(),
-        month_short: now.format("%b").to_string(),
+        month_short: locale.month_short(today).into(),
     }
 }
 
@@ -164,6 +169,8 @@ pub fn render_template(template: &str, info: &TimeInfo) -> Vec<String> {
         ("{date}", info.date.as_str()),
         ("{date_short}", info.date_short.as_str()),
         ("{weekday}", info.weekday.as_str()),
+        ("{weekday_short}", info.weekday_short.as_str()),
+        ("{month}", info.month_short.as_str()),
     ] {
         text = text.replace(key, value);
     }
@@ -205,7 +212,7 @@ pub fn clock_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
 }
 
 /// The date-and-time splash for the 128 × 32 OLED: big HH:MM on the left, the seconds in an inverted badge on the right, and a date strip
-/// ("SAT 19 DEC") along the bottom, under a line that fills over each minute, with two
+/// ("SAT 19.12.2026", in the screen's language and date format) along the bottom, under a line that fills over each minute, with two
 /// dots that close in on the date as the minute passes.
 pub fn date_time_buffer(info: &TimeInfo, config: &SplashConfig) -> Result<Vec<u8>, String> {
     const TOP_HEIGHT: u32 = 22;
@@ -258,9 +265,7 @@ pub fn date_time_buffer(info: &TimeInfo, config: &SplashConfig) -> Result<Vec<u8
             image.put_pixel(x, TOP_HEIGHT, Luma([255]));
         }
     }
-    let weekday: String = info.weekday.chars().take(3).collect();
-    let day = info.date.split('.').next().unwrap_or_default();
-    let date = format!("{} {} {}", weekday, day, info.month_short).to_uppercase();
+    let date = format!("{} {}", info.weekday_short, info.date).to_uppercase();
     let date_text = fitted_text(&date, &font, 100, 8);
     let strip_y = DISPLAY_HEIGHT as u32 - date_text.height();
     let date_x = (DISPLAY_WIDTH as u32 - date_text.width()) / 2;
@@ -510,6 +515,7 @@ mod tests {
             date: "01.02.2026".into(),
             date_short: "01/02".into(),
             weekday: "Monday".into(),
+            weekday_short: "Mon".into(),
             second: 56,
             month_short: "Feb".into(),
         };
@@ -527,6 +533,7 @@ mod tests {
             date: "19.12.2026".into(),
             date_short: "19/12".into(),
             weekday: "Saturday".into(),
+            weekday_short: "Sat".into(),
             second,
             month_short: "Dec".into(),
         };
@@ -570,9 +577,10 @@ mod tests {
             time_short: "21:49".into(),
             date: "19.12.2026".into(),
             date_short: "19/12".into(),
-            weekday: "Saturday".into(),
+            weekday: "Środa".into(),
+            weekday_short: "Śr".into(),
             second,
-            month_short: "Dec".into(),
+            month_short: "Gru".into(),
         };
         let config = |style: &str, blink_colon| SplashConfig {
             seconds_style: style.into(),

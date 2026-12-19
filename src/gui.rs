@@ -20,6 +20,7 @@ use crate::{
         DISPLAY_MEDIA, DISPLAY_NONE, DISPLAY_TEXT, DISPLAY_VOLUME, MEDIA_VALUES, VOLUME_VALUES,
     },
     engine::{EngineCommand, EngineHandle, PortInfo, UiEvent},
+    i18n,
     protocol::{DISPLAY_HEIGHT, DISPLAY_WIDTH},
     splash::{self, SPLASH_MODE_STATIC, SPLASH_MODES, SplashConfig},
     store::{
@@ -94,6 +95,10 @@ fn run_with_setup(
     )?;
     engine.send(EngineCommand::ApplyPresence(settings.presence.clone()));
     engine.send(EngineCommand::SetAutoReconnect(settings.connect_on_start));
+    engine.send(EngineCommand::SetLocale(
+        settings.screen_language.clone(),
+        settings.date_format.clone(),
+    ));
     engine.send(EngineCommand::RefreshPorts);
 
     let state = Rc::new(RefCell::new(UiState {
@@ -229,6 +234,7 @@ fn initialize_window(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
     ui.set_media_value(MEDIA_VALUES[0].into());
     ui.set_discord_value(DISCORD_VALUES[0].into());
     ui.set_display_kind(DISPLAY_NONE.into());
+    set_locale_fields(ui, &settings);
     ui.set_presence_enabled(settings.presence.enabled);
     ui.set_presence_client_id(settings.presence.client_id.into());
     ui.set_presence_client_secret(settings.presence.client_secret.into());
@@ -599,11 +605,24 @@ fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
         let mut settings = app.borrow().settings.clone();
         settings.connect_on_start = window.get_connect_on_start();
         settings.start_minimized = window.get_start_minimized();
+        let pick = |values: &[&str], index: i32| {
+            values
+                .get(usize::try_from(index).unwrap_or(0))
+                .copied()
+                .unwrap_or("system")
+                .to_owned()
+        };
+        settings.screen_language = pick(i18n::LANGUAGES, window.get_screen_language_index());
+        settings.date_format = pick(i18n::DATE_FORMATS, window.get_date_format_index());
         if persist_settings(&window, &app, settings.clone()) {
-            app.borrow()
-                .engine
-                .send(EngineCommand::SetAutoReconnect(settings.connect_on_start));
+            let engine = &app.borrow().engine;
+            engine.send(EngineCommand::SetAutoReconnect(settings.connect_on_start));
+            engine.send(EngineCommand::SetLocale(
+                settings.screen_language.clone(),
+                settings.date_format.clone(),
+            ));
         }
+        set_locale_fields(&window, &app.borrow().settings);
     });
 
     let weak = ui.as_weak();
@@ -1248,6 +1267,46 @@ fn key_groups() -> Vec<(&'static str, Vec<String>)> {
             .to_vec(),
         ),
     ]
+}
+
+/// Fills the language and date format pickers, naming what "Windows setting" means today.
+fn set_locale_fields(ui: &MainWindow, settings: &AppSettings) {
+    let system = i18n::Locale::from_settings("system", "system");
+    let languages = i18n::LANGUAGES
+        .iter()
+        .map(|value| match *value {
+            "system" => format!("Windows setting ({})", system.language.name()),
+            "polish" => i18n::Language::Polish.name().to_owned(),
+            _ => i18n::Language::English.name().to_owned(),
+        })
+        .map(SharedString::from)
+        .collect();
+    let formats = i18n::DATE_FORMATS
+        .iter()
+        .map(|value| match *value {
+            "system" => format!("Windows setting ({})", system.date_pattern),
+            pattern => pattern.to_owned(),
+        })
+        .map(SharedString::from)
+        .collect();
+    ui.set_screen_languages(model(languages));
+    ui.set_date_formats(model(formats));
+    let index = |values: &[&str], value: &str| {
+        values.iter().position(|item| *item == value).unwrap_or(0) as i32
+    };
+    ui.set_screen_language_index(index(i18n::LANGUAGES, &settings.screen_language));
+    ui.set_date_format_index(index(i18n::DATE_FORMATS, &settings.date_format));
+    let locale = i18n::Locale::from_settings(&settings.screen_language, &settings.date_format);
+    let today = chrono::Local::now().date_naive();
+    ui.set_locale_preview(
+        format!(
+            "On the keypad: {} {} · {}",
+            locale.weekday(today),
+            locale.date(today),
+            locale.text("muted")
+        )
+        .into(),
+    );
 }
 
 fn model(values: Vec<SharedString>) -> slint::ModelRc<SharedString> {

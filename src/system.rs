@@ -1,3 +1,4 @@
+use crate::i18n::Locale;
 #[cfg(windows)]
 use std::thread;
 use std::{
@@ -54,55 +55,53 @@ pub fn media_status() -> MediaStatus {
     }
 }
 
-pub fn volume_display_lines(status: &VolumeStatus) -> Vec<String> {
+pub fn volume_display_lines(status: &VolumeStatus, locale: &Locale) -> Vec<String> {
     if !status.available {
         return vec![
-            "VOLUME".into(),
-            "UNAVAILABLE".into(),
+            locale.text("volume").into(),
+            locale.text("unavailable").into(),
             status.error.chars().take(16).collect(),
         ];
     }
     let filled = ((status.level as f64 / 10.0).round_ties_even() as usize).min(10);
     vec![
-        "VOLUME".into(),
+        locale.text("volume").into(),
         format!("[{}{}]", "#".repeat(filled), "-".repeat(10 - filled)),
         if status.muted {
-            "MUTED".into()
+            locale.text("muted").into()
         } else {
             format!("{}%", status.level)
         },
     ]
 }
 
-pub fn media_display_lines(status: &MediaStatus) -> Vec<String> {
+pub fn media_display_lines(status: &MediaStatus, locale: &Locale) -> Vec<String> {
+    let no_title = || locale.text("no_title").to_owned();
     if !status.available {
         return vec![
-            "MEDIA".into(),
-            "UNAVAILABLE".into(),
+            locale.text("media").into(),
+            locale.text("unavailable").into(),
             status.error.chars().take(16).collect(),
         ];
     }
     if !media_has_track(status) {
         return vec![
-            format!("MEDIA {}", playback_label(&status.status))
-                .trim()
-                .chars()
-                .take(16)
-                .collect(),
-            "No media".into(),
+            format!(
+                "{} {}",
+                locale.text("media"),
+                playback_label(&status.status, locale)
+            )
+            .trim()
+            .chars()
+            .take(16)
+            .collect(),
+            locale.text("no_media").into(),
         ];
     }
     let title = clean_media_text(&status.title);
     let artist = clean_media_text(&status.artist);
     let (title, artist) = if !artist.is_empty() {
-        (
-            if title.is_empty() {
-                "No title".into()
-            } else {
-                title
-            },
-            artist,
-        )
+        (if title.is_empty() { no_title() } else { title }, artist)
     } else if let Some((left, right)) = [" - ", " – ", " — ", " | "]
         .iter()
         .find_map(|separator| {
@@ -115,20 +114,20 @@ pub fn media_display_lines(status: &MediaStatus) -> Vec<String> {
         (right, left)
     } else {
         (
-            if title.is_empty() {
-                "No title".into()
-            } else {
-                title
-            },
+            if title.is_empty() { no_title() } else { title },
             String::new(),
         )
     };
     let mut lines = vec![
-        format!("MEDIA {}", playback_label(&status.status))
-            .trim()
-            .chars()
-            .take(16)
-            .collect(),
+        format!(
+            "{} {}",
+            locale.text("media"),
+            playback_label(&status.status, locale)
+        )
+        .trim()
+        .chars()
+        .take(16)
+        .collect(),
     ];
     if !title.is_empty() {
         lines.push(oled_line(&title));
@@ -168,7 +167,7 @@ fn oled_line(value: &str) -> String {
     }
 }
 
-fn playback_label(value: &str) -> String {
+fn playback_label(value: &str, locale: &Locale) -> String {
     match value
         .trim()
         .rsplit('.')
@@ -177,12 +176,12 @@ fn playback_label(value: &str) -> String {
         .to_ascii_lowercase()
         .as_str()
     {
-        "0" | "closed" => "CLOSED".into(),
-        "1" | "opened" => "OPEN".into(),
-        "2" | "changing" => "LOAD".into(),
-        "3" | "stopped" => "STOP".into(),
-        "4" | "playing" => "PLAY".into(),
-        "5" | "paused" => "PAUSE".into(),
+        "0" | "closed" => locale.text("closed").into(),
+        "1" | "opened" => locale.text("open").into(),
+        "2" | "changing" => locale.text("loading").into(),
+        "3" | "stopped" => locale.text("stop").into(),
+        "4" | "playing" => locale.text("play").into(),
+        "5" | "paused" => locale.text("pause").into(),
         value => value.to_ascii_uppercase().chars().take(8).collect(),
     }
 }
@@ -395,21 +394,27 @@ mod tests {
     #[test]
     fn volume_and_media_lines_match_oled_limits() {
         assert_eq!(
-            volume_display_lines(&VolumeStatus {
-                level: 55,
-                muted: false,
-                available: true,
-                error: String::new()
-            }),
+            volume_display_lines(
+                &VolumeStatus {
+                    level: 55,
+                    muted: false,
+                    available: true,
+                    error: String::new()
+                },
+                &Locale::default()
+            ),
             vec!["VOLUME", "[######----]", "55%"]
         );
         assert_eq!(
-            volume_display_lines(&VolumeStatus {
-                level: 45,
-                muted: false,
-                available: true,
-                error: String::new()
-            })[1],
+            volume_display_lines(
+                &VolumeStatus {
+                    level: 45,
+                    muted: false,
+                    available: true,
+                    error: String::new()
+                },
+                &Locale::default()
+            )[1],
             "[####------]"
         );
         let media = MediaStatus {
@@ -419,7 +424,7 @@ mod tests {
             ..MediaStatus::default()
         };
         assert_eq!(
-            media_display_lines(&media),
+            media_display_lines(&media, &Locale::default()),
             vec!["MEDIA PLAY", "A Very Long Son.", "Artist"]
         );
     }
@@ -427,10 +432,13 @@ mod tests {
     #[test]
     fn unavailable_system_status_is_explicit() {
         assert_eq!(
-            volume_display_lines(&VolumeStatus {
-                error: "device missing".into(),
-                ..VolumeStatus::default()
-            })[1],
+            volume_display_lines(
+                &VolumeStatus {
+                    error: "device missing".into(),
+                    ..VolumeStatus::default()
+                },
+                &Locale::default()
+            )[1],
             "UNAVAILABLE"
         );
     }

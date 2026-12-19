@@ -6,6 +6,7 @@ mod engine;
 mod events;
 mod execution;
 mod gui;
+mod i18n;
 mod protocol;
 mod splash;
 mod storage;

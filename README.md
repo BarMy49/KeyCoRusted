@@ -113,6 +113,7 @@ An action kind of `disabled` can still carry display feedback; it means no keybo
 
 - **Connect on start** controls startup connection and automatic reconnection after failures. A remembered port is saved when this setting is enabled.
 - **Start minimized**, or `--minimized`, hides the app to its tray icon when tray creation succeeds. If the tray is unavailable, the window is shown instead.
+- **Keypad language and date** sets the language (English or Polski) and date format used on the keypad screen: every splash mode, and the volume, media and Discord status text. **Windows setting** follows the Windows display language and short date format, and the picker shows what that is today. They are saved as `screen_language` and `date_format` in `settings.json`. To add a language, extend the tables in `src/i18n.rs`.
 - Closing the window normally hides it while the engine continues running. Use tray **Show** to reopen it and **Quit** to stop actions, disconnect, and exit. Without a tray, closing the window exits.
 - These settings do not install Windows logon autostart. Launch the executable yourself or manage startup separately.
 
@@ -227,7 +228,7 @@ OLED preview shows the desktop's intended content. Firmware acknowledgements and
 | --- | --- |
 | `static` | Previously converted image stored in `splash.bin`. |
 | `clock` | Large `HH:MM` across the whole 0.91" screen, with a bar along the bottom that fills over each minute. Use `date_time`, `text` or `custom` to show the date. |
-| `date_time` | Big `HH:MM`, the seconds in a lit badge on the right, a line under the time that fills over each minute, and a `SAT 19 DEC` date strip with two dots that close in on it as the minute passes. **Seconds shown as** picks the line, the dots or both; **Blinking colon** makes the colon blink each second. |
+| `date_time` | Big `HH:MM`, the seconds in a lit badge on the right, a line under the time that fills over each minute, and a date strip such as `SAT 19.12.2026` with two dots that close in on it as the minute passes. **Seconds shown as** picks the line, the dots or both; **Blinking colon** makes the colon blink each second. |
 | `text` | Built-in time/date text rendered with configurable font and spacing. |
 | `custom` | User template rendered with configurable font and spacing. |
 
@@ -235,15 +236,17 @@ Choose a mode, set idle timeout and refresh interval in seconds, then click **Sa
 
 Intervals and idle timeouts are clamped to 0.2–86,400 seconds. Text/custom modes allow 8–24 px fonts, 0–8 px line spacing, and `left` or `center` alignment; larger text may leave room for fewer lines. Dynamic modes refresh after idle activation; static mode does not need repeated updates. Device input and action display updates affect the idle timer.
 
-Custom template placeholders use the computer's local time:
+Custom template placeholders use the computer's local time, in the keypad language and date format from Settings:
 
 | Placeholder | Format/example |
 | --- | --- |
 | `{time}` | `14:30:05` |
 | `{time_short}` | `14:30` |
 | `{date}` | `22.10.2026` |
-| `{date_short}` | `22/10` |
-| `{weekday}` | Weekday name, such as `Thursday` |
+| `{date_short}` | The date without its year, such as `22.10` |
+| `{weekday}` | Weekday name, such as `Thursday` or `Czwartek` |
+| `{weekday_short}` | Short weekday name, such as `Thu` or `Czw` |
+| `{month}` | Short month name, such as `Oct` or `Paź` |
 
 Example template:
 
