@@ -1,1 +1,1 @@
-# Game modules for the Pico keypad launcher.
+# Game modules for the KeyCo launcher.

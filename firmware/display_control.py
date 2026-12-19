@@ -43,7 +43,7 @@ def _show_changed(display):
 def draw_boot(display):
     display.fill(0)
     display.rect(0, 0, config.WIDTH, config.HEIGHT, 1)
-    display.text("PICO KEYPAD", 20, 5, 1)
+    display.text("KEYCO", 44, 5, 1)
     display.text("USB READY", 28, 18, 1)
     display.show()
 

@@ -1,6 +1,6 @@
-# KeyCoRusted — Pico Keypad desktop
+# KeyCoRusted — KeyCo desktop app and firmware
 
-A Windows desktop app for configuring and using a Raspberry Pi Pico macropad with 12 keys, a rotary encoder with push button, and a 128 × 32 OLED display. The window is called **Pico Keypad**; the executable is `keycorusted.exe`.
+A Windows desktop app for configuring and using a Raspberry Pi Pico macropad with 12 keys, a rotary encoder with push button, and a 128 × 32 OLED display. The app is called **KeyCo**; the executable is `keycorusted.exe`.
 
 The project has two parts that work together:
 
@@ -48,7 +48,7 @@ Desktop configuration files stay on the PC; the app sends the Pico individual co
 ### To use the app
 
 - Windows; other operating systems are not supported by this project.
-- A Pico running this project's firmware from [firmware/](firmware) (device `pico-keypad`, protocol version `1`). Copy the files to the Pico with a MicroPython tool such as Thonny or `mpremote`.
+- A Pico running this project's firmware from [firmware/](firmware) (device `keyco`, protocol version `1`). Copy the files to the Pico with a MicroPython tool such as Thonny or `mpremote`.
 - A USB **data** cable and an available serial COM port. `COM3` is an example, not a required port number.
 - A writable configuration directory. Avoid putting a portable installation in a protected directory unless you use `--data-dir`.
 - Standard Windows Consolas or Courier New font files for desktop-rendered OLED previews and splash screens.
@@ -93,7 +93,7 @@ For a portable installation, copy the release executable to a writable folder ou
 
 1. Connect the Pico using a USB data cable and let Windows enumerate its serial port.
 2. Close any serial monitor, Thonny, terminal, test harness, or second app instance holding the same port. Only one program can own the COM port at a time.
-3. Start Pico Keypad. Select the Pico's port in **Port**, using the refresh button if needed. Check Windows Device Manager if you are unsure which port belongs to the Pico.
+3. Start KeyCo. Select the Pico's port in **Port**, using the refresh button if needed. Check Windows Device Manager if you are unsure which port belongs to the Pico.
 4. Click **Connect**. If **Connect on start** is enabled, the app also attempts connection at startup and retries failed connections.
 5. Read the status text and Activity Log. An open port with **waiting for firmware** is not yet a confirmed responsive device. Valid firmware traffic, such as pong, establishes responsiveness.
 6. Configure an event and save it. Start with a harmless display-only action before assigning shortcuts.
@@ -117,7 +117,7 @@ The Pico runs the MicroPython firmware in [firmware/](firmware). Copy every file
 **Display**
 - Drives the 0.91" SSD1306 128 × 32 OLED over I²C at 400 kHz. It retries writes, recovers a stuck bus by clocking it free, and re-initializes the display every 3 seconds while it is missing.
 - Updates only the part of the screen that changed, which keeps frequent splash refreshes light on the bus.
-- Draws a **PICO KEYPAD / USB READY** boot screen at start-up and again when the desktop disconnects.
+- Draws a **KEYCO / USB READY** boot screen at start-up and again when the desktop disconnects.
 - Handles three display modes from the desktop: `text` (up to four 16-character lines, wrapped), `image` (a full 512-byte frame, base64-encoded) and `clear`. Each command is answered with an `ack` or an `error`.
 
 **Connection**
@@ -217,7 +217,7 @@ Example macro, including real keyboard effects:
 # Focus a safe editor before triggering this macro
 hotkey: ctrl+s
 sleep: 150ms
-text: Saved from Pico Keypad
+text: Saved from KeyCo
 key: enter
 display: SAVED | READY
 ```
@@ -592,7 +592,7 @@ Display ACKs contain `type` = `ack`, `command` = `display`, and a `result` objec
 
 | Type | Relevant fields/meaning |
 | --- | --- |
-| `hello` | Boot-only `device`, `protocol`, `display`, `matrix`, and `encoder` metadata; expected identity `pico-keypad`, protocol `1`. |
+| `hello` | Boot-only `device`, `protocol`, `display`, `matrix`, and `encoder` metadata; expected identity `keyco` (older firmware's `pico-keypad` is still accepted), protocol `1`. |
 | `pong` | Response to ping; sufficient for a late connection to establish responsiveness. |
 | `key` | `key` 1–12, `event` `down`/`up`; firmware also includes matrix position/pin information. |
 | `encoder` | `event` `turn` with signed `delta` and `position`, or `button_down`/`button_up` with button state. |

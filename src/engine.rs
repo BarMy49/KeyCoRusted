@@ -678,7 +678,7 @@ impl EngineActor {
                     || info
                         .device
                         .as_deref()
-                        .is_some_and(|device| device != "pico-keypad")
+                        .is_some_and(|device| !crate::protocol::is_known_device(device))
             })
         {
             return;
@@ -1734,8 +1734,7 @@ impl EngineActor {
             parts.push(self.last_status_line.clone());
         }
         let state = parts.join("  |  ");
-        let mut activity =
-            json!({"details":"Pico Keypad", "timestamps":{"start":self.session_start}});
+        let mut activity = json!({"details":"KeyCo", "timestamps":{"start":self.session_start}});
         if !state.is_empty() {
             activity["state"] = json!(state.chars().take(128).collect::<String>());
         }
@@ -1906,7 +1905,7 @@ mod tests {
         actor.port_name = Some("COM5".into());
         actor.device_responding = true;
         actor.handle_message(json!({
-            "type":"hello", "device":"pico-keypad", "protocol":1,
+            "type":"hello", "device":"keyco", "protocol":1,
             "display":{"ready":false,"width":128,"height":32,"buffer_bytes":512,"error":"not found"},
             "matrix":{"rows":3,"cols":4,"row_pins":[18,17,16],"col_pins":[22,21,20,19]},
             "encoder":{"a_pin":26,"b_pin":27,"button_pin":28}

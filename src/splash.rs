@@ -154,7 +154,7 @@ pub fn time_info(locale: &Locale) -> TimeInfo {
 
 pub fn clock_lines(info: &TimeInfo) -> Vec<String> {
     vec![
-        "  PICO KEYPAD".into(),
+        "     KEYCO".into(),
         format!("   {}", info.time),
         format!("  {}", info.date),
         info.weekday.chars().take(16).collect(),

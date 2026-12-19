@@ -1,5 +1,5 @@
 PROTOCOL_VERSION = 1
-DEVICE_NAME = "pico-keypad"
+DEVICE_NAME = "keyco"
 
 # Raspberry Pi Pico + OLED 0.91" 128x32 SSD1306:
 I2C_ID = 1
