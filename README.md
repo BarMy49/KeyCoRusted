@@ -2,7 +2,12 @@
 
 A Windows desktop app for configuring and using a Raspberry Pi Pico macropad with 12 keys, a rotary encoder with push button, and a 128 × 32 OLED display. The window is called **Pico Keypad**; the executable is `keycorusted.exe`.
 
-The Rust desktop app uses Slint for its interface and newline-delimited JSON over USB serial at 115200 baud. It receives physical input events, runs Windows actions, and updates the Pico display. It does **not** upload desktop configuration files or flash firmware.
+The project has two parts that work together:
+
+- **Desktop app** (Rust + Slint): receives physical input events, runs Windows actions, and updates the Pico display, talking newline-delimited JSON over USB serial at 115200 baud.
+- **Pico firmware** (MicroPython, in [firmware/](firmware)): scans the 3 × 4 key matrix and the encoder, drives the SSD1306 OLED, speaks the serial protocol, draws the boot screen, and includes built-in games (Cube Escape and Horse Run) reached by holding Key 1.
+
+Desktop configuration files stay on the PC; the app sends the Pico individual commands and does not flash firmware itself.
 
 ## Contents
 
@@ -23,6 +28,7 @@ The Rust desktop app uses Slint for its interface and newline-delimited JSON ove
 
 ## Features
 
+- MicroPython Pico firmware: key matrix and encoder scanning, OLED text/image/clear commands, a boot screen, health pings, and a built-in games mode (hold Key 1).
 - Separate mappings for key press/release, encoder clockwise/counter-clockwise, and encoder button press/release: 28 event slots in total.
 - **Keys and macro** actions built in a step editor: a chain of numbered steps (press keys, type text, wait, show on screen, clear screen) added from a list, with no script typing needed. Older hotkey mappings open as one-step macros.
 - Volume/media controls, persistent toggles with their own screen response for each state, and Discord voice actions.
@@ -40,13 +46,13 @@ The Rust desktop app uses Slint for its interface and newline-delimited JSON ove
 ### To use the app
 
 - Windows; other operating systems are not supported by this project.
-- A Pico running the existing compatible firmware: device `pico-keypad`, protocol version `1`.
+- A Pico running this project's firmware from [firmware/](firmware) (device `pico-keypad`, protocol version `1`). Copy the files to the Pico with a MicroPython tool such as Thonny or `mpremote`.
 - A USB **data** cable and an available serial COM port. `COM3` is an example, not a required port number.
 - A writable configuration directory. Avoid putting a portable installation in a protected directory unless you use `--data-dir`.
 - Standard Windows Consolas or Courier New font files for desktop-rendered OLED previews and splash screens.
 - The Discord desktop client and a Discord application client ID only if you use Discord integration. Voice RPC has additional access restrictions.
 
-The existing hardware reference uses a 3 × 4 matrix and an SSD1306 128 × 32 display. Its GPIO assignments are defined in [firmware/config.py](firmware/config.py): matrix rows 18/17/16, columns 22/21/20/19, encoder 26/27/28, and OLED SDA/SCL 2/3. These describe the existing device, not a request to change its firmware or wiring.
+The hardware is a 3 × 4 key matrix, a rotary encoder with push button, and an SSD1306 128 × 32 display. GPIO assignments live in [firmware/config.py](firmware/config.py): matrix rows 18/17/16, columns 22/21/20/19, encoder 26/27/28, and OLED SDA/SCL 2/3. Change them there if your wiring differs.
 
 ### To build from source
 
@@ -96,7 +102,7 @@ When no port is selected or remembered, automatic detection chooses a single una
 
 Firmware emits `hello` with hardware metadata only at device startup, so the app has no device details page. A connection opened later still receives events and pong responses without that message.
 
-The desktop sends only commands implemented by the existing firmware. Do not reset or reflash a functioning device just to fill in the metadata panel.
+The desktop sends only commands the firmware implements. A new device feature needs both sides: the firmware command and the desktop code that uses it.
 
 ## Everyday use
 
@@ -478,7 +484,7 @@ When reporting a problem, include the app/build version or revision, Windows ver
 flowchart LR
     UI[Slint UI and native tray] -->|commands| Engine[Device engine]
     Engine -->|bounded notifications| UI
-    Engine <-->|JSON lines over serial| Pico[Existing Pico firmware]
+    Engine <-->|JSON lines over serial| Pico[Pico firmware]
     Engine -->|FIFO work| Worker[Cancellable action worker]
     Worker -->|keyboard input| Windows[Windows applications]
     Worker -->|display/completion results| Engine
@@ -503,14 +509,16 @@ The engine exclusively owns the serial transport and device/game state. UI prope
 | [src/splash.rs](src/splash.rs), [src/system.rs](src/system.rs) | Templates/images/fonts, clock and date-time splash drawing, and Windows audio/media queries. |
 | [src/i18n.rs](src/i18n.rs), [translations/](translations) | Languages: keypad screen words, Rust-side window text, Windows language and date-format lookup, and the window's `.po` translations. |
 | [src/discord.rs](src/discord.rs) | Discord IPC framing, handshake, OAuth2 sign-in and token renewal, pending requests, errors, and confirmed voice state. |
-| [src/engine_tests.rs](src/engine_tests.rs), [tests/firmware_contract.py](tests/firmware_contract.py) | Fault injection, optional soaks, and compatibility tests against unchanged firmware definitions. |
-| [firmware/](firmware) | Immutable protocol/hardware reference for desktop work. |
+| [src/engine_tests.rs](src/engine_tests.rs), [tests/firmware_contract.py](tests/firmware_contract.py) | Fault injection, optional soaks, and tests that the desktop and firmware agree on the protocol. |
+| [firmware/main.py](firmware/main.py), [firmware/protocol.py](firmware/protocol.py) | Firmware main loop, Key 1 hold for game mode, and the serial protocol. |
+| [firmware/inputs.py](firmware/inputs.py), [firmware/display_control.py](firmware/display_control.py), [firmware/ssd1306.py](firmware/ssd1306.py), [firmware/config.py](firmware/config.py) | Key matrix and encoder scanning, display commands and boot screen, OLED driver, and pin configuration. |
+| [firmware/secret/](firmware/secret) | Built-in games mode: Cube Escape and Horse Run. |
 
 Important bounds include one action worker, 256 queued jobs, one active status query plus its newest pending request, 1,024 UI notifications, 4,096 bytes per serial line, one outstanding display update plus its newest replacement, and 64 pending Discord requests. UI backlog compaction is reported. These are reliability controls, not a guarantee against every OS, device, or external-service failure.
 
 ## Serial protocol
 
-The existing firmware is the compatibility contract. Desktop files such as `actions.json` remain on the PC; the Pico receives only individual supported commands. Do not add a desktop expectation for a command absent from that firmware.
+The firmware and the desktop share this protocol, and [tests/firmware_contract.py](tests/firmware_contract.py) checks that they agree. Desktop files such as `actions.json` remain on the PC; the Pico receives only individual supported commands. When adding a command, add it to the firmware and the desktop together.
 
 ### Transport and health
 
@@ -580,7 +588,7 @@ python -B tests/firmware_contract.py
 cargo build --release --locked
 ```
 
-The Rust suite uses fake keyboard/serial components and a Slint testing backend. The Python tests execute selected definitions from unchanged firmware with fake hardware; they do not import the startup loop, modify firmware, write bytecode, or require a Pico.
+The Rust suite uses fake keyboard/serial components and a Slint testing backend. The Python tests execute selected firmware definitions with fake hardware; they do not import the startup loop, write bytecode, or require a Pico.
 
 Dependency review, if `cargo-audit` is installed:
 
@@ -588,7 +596,7 @@ Dependency review, if `cargo-audit` is installed:
 cargo audit
 ```
 
-Keep `Cargo.lock` and use `--locked` for repeatable builds. Slint, slint-build, and the exact Slint testing-backend version must be updated together. Add focused regressions for protocol, scheduling, and persistence changes; keep hardware tests opt-in. Do not change firmware to make a desktop assumption pass.
+Keep `Cargo.lock` and use `--locked` for repeatable builds. Slint, slint-build, and the exact Slint testing-backend version must be updated together. Add focused regressions for protocol, scheduling, and persistence changes; keep hardware tests opt-in. When the protocol changes, update the firmware, the desktop and the contract tests in the same change.
 
 ### Optional checks — run deliberately
 
