@@ -436,6 +436,98 @@ pub fn media_buffer(screen: &crate::system::MediaScreen) -> Result<Vec<u8>, Stri
     Ok(image_to_buffer(&image))
 }
 
+/// The system volume screen: a speaker with sound waves (crossed out when muted or
+/// unavailable), VOLUME in large text, and the percentage beside a level bar.
+pub fn volume_buffer(
+    status: &crate::system::VolumeStatus,
+    locale: &crate::i18n::Locale,
+) -> Result<Vec<u8>, String> {
+    const RIGHT: u32 = 38;
+    let font = load_font(40, true)?;
+    let mut image = GrayImage::new(DISPLAY_WIDTH as u32, DISPLAY_HEIGHT as u32);
+    let level = status.level.min(100);
+    let crossed = status.muted || !status.available;
+    // More waves for a louder volume: none at 0, up to three.
+    let waves = if crossed {
+        0
+    } else {
+        (level as f32 / 34.0).ceil() as u32
+    };
+    let mut set = |x: i32, y: i32, lit: bool| {
+        if (0..DISPLAY_WIDTH as i32).contains(&x) && (0..DISPLAY_HEIGHT as i32).contains(&y) {
+            image.put_pixel(x as u32, y as u32, Luma([if lit { 255 } else { 0 }]));
+        }
+    };
+    for y in 0..30i32 {
+        for x in 0..30i32 {
+            let body = (2..=6).contains(&x) && (11..=19).contains(&y);
+            let cone = (7..=14).contains(&x) && (y - 15).abs() <= 4 + (x - 7);
+            let wave = (1..=waves).any(|index| {
+                let r = 3.0 + index as f32 * 4.5;
+                let d = ((x as f32 - 13.0).powi(2) + (y as f32 - 15.0).powi(2)).sqrt();
+                x > 15 && d >= r - 1.4 && d <= r + 0.2 && (y - 15).abs() as f32 <= r * 0.75
+            });
+            set(x, y, body || cone || wave);
+        }
+    }
+    if crossed {
+        for step in 0..=120 {
+            let t = step as f32 / 120.0;
+            let (x, y) = (1.0 + t * 27.0, 1.0 + t * 27.0);
+            for dy in -2..=2 {
+                set(x as i32, y as i32 + dy, (-1..=0).contains(&dy));
+            }
+        }
+    }
+    for y in 3..29 {
+        image.put_pixel(RIGHT - 4, y, Luma([255]));
+    }
+
+    let width = DISPLAY_WIDTH as u32 - RIGHT - 1;
+    let title = fitted_line(&locale.text("volume").to_uppercase(), &font, width, 13, 9);
+    image::imageops::overlay(
+        &mut image,
+        &title,
+        RIGHT as i64,
+        (16 - title.height() as i64) / 2 + 1,
+    );
+    if !status.available {
+        let detail = fitted_line(
+            &locale.text("unavailable").to_uppercase(),
+            &font,
+            width,
+            8,
+            7,
+        );
+        image::imageops::overlay(&mut image, &detail, RIGHT as i64, 22);
+        return Ok(image_to_buffer(&image));
+    }
+    let label = if status.muted {
+        locale.text("muted").to_uppercase()
+    } else {
+        format!("{level}%")
+    };
+    let text = fitted_text(&label, &font, 34, 9);
+    image::imageops::overlay(&mut image, &text, RIGHT as i64, 21);
+    let (left, right) = (RIGHT + 38, DISPLAY_WIDTH as u32 - 2);
+    let filled = left + ((right - left) * level) / 100;
+    for y in 20..=30u32 {
+        for x in left..=right {
+            let edge = y == 20 || y == 30 || x == left || x == right;
+            let inside = !status.muted
+                && (22..=28).contains(&y)
+                && x >= left + 2
+                && x + 2 <= filled.max(left + 2);
+            // A muted bar keeps its level as a dotted outline of the fill.
+            let dotted = status.muted && y == 25 && x > left + 1 && x + 1 < filled && x % 2 == 0;
+            if edge || inside || dotted {
+                image.put_pixel(x, y, Luma([255]));
+            }
+        }
+    }
+    Ok(image_to_buffer(&image))
+}
+
 /// Like `fitted_text`, but a text that would have to shrink below `min_height` to fit is
 /// cut short with ".." instead, so long titles stay readable.
 fn fitted_line(
@@ -825,6 +917,44 @@ mod tests {
                     .unwrap();
             }
         }
+    }
+
+    #[test]
+    fn volume_screen_draws_speaker_and_level() {
+        use crate::system::VolumeStatus;
+        let locale = crate::i18n::Locale::default();
+        let status = |level, muted, available| VolumeStatus {
+            level,
+            muted,
+            available,
+            error: String::new(),
+        };
+        let dump = std::env::var_os("KEYCORUSTED_VOLUME_PNG");
+        for (index, status) in [
+            status(100, false, true),
+            status(55, false, true),
+            status(12, false, true),
+            status(40, true, true),
+            status(0, false, false),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let buffer = volume_buffer(status, &locale).unwrap();
+            assert_eq!(buffer.len(), DISPLAY_BUFFER_SIZE);
+            if let Some(directory) = &dump {
+                image_buffer_preview(&buffer)
+                    .unwrap()
+                    .save(std::path::Path::new(directory).join(format!("volume{index}.png")))
+                    .unwrap();
+            }
+        }
+        let lit = |buffer: &[u8]| buffer.iter().map(|byte| byte.count_ones()).sum::<u32>();
+        assert!(
+            lit(&volume_buffer(&status(100, false, true), &locale).unwrap())
+                > lit(&volume_buffer(&status(10, false, true), &locale).unwrap()),
+            "a louder volume fills more of the bar"
+        );
     }
 
     #[test]

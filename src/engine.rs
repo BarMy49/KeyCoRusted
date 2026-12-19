@@ -1264,8 +1264,9 @@ impl EngineActor {
                     let buffer = splash::media_buffer(&system::media_screen(&status, &locale)).ok();
                     (system::media_display_lines(&status, &locale), buffer)
                 } else {
-                    let lines = system::volume_display_lines(&system::volume_status(), &locale);
-                    (lines, None)
+                    let status = system::volume_status();
+                    let buffer = splash::volume_buffer(&status, &locale).ok();
+                    (system::volume_display_lines(&status, &locale), buffer)
                 };
                 let _ = sender.send(EngineCommand::SystemStatusReady(sequence, lines, buffer));
             }) {
