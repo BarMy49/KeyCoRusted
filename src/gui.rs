@@ -31,7 +31,7 @@ use crate::{
 slint::include_modules!();
 
 #[derive(clap::Parser)]
-#[command(name = "Pico Keypad", about = "Pico keypad desktop application")]
+#[command(name = "KeyCo", about = "KeyCo desktop application")]
 pub struct Args {
     #[arg(long)]
     pub port: Option<String>,
@@ -1625,7 +1625,7 @@ fn create_tray() -> Result<tray_icon::TrayIcon, Box<dyn std::error::Error>> {
     menu.append(&quit)?;
     Ok(TrayIconBuilder::new()
         .with_icon(icon)
-        .with_tooltip("Pico Keypad")
+        .with_tooltip("KeyCo")
         .with_menu(Box::new(menu))
         .build()?)
 }

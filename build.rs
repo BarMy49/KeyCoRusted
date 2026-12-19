@@ -9,7 +9,7 @@ fn main() {
         .with_style("fluent-dark".into())
         .with_bundled_translations("translations")
         .with_default_translation_context(slint_build::DefaultTranslationContext::None);
-    slint_build::compile_with_config(ui, config).expect("failed to compile the Pico Keypad Slint UI");
+    slint_build::compile_with_config(ui, config).expect("failed to compile the KeyCo Slint UI");
     println!("cargo:rerun-if-changed={}", ui.display());
     println!("cargo:rerun-if-changed=src/ui/icon_win.png");
     println!("cargo:rerun-if-changed=translations");
@@ -20,16 +20,16 @@ fn main() {
 }
 
 fn embed_windows_icon() {
-    let png = fs::read("src/ui/icon_win.png").expect("failed to read the Pico Keypad icon");
+    let png = fs::read("src/ui/icon_win.png").expect("failed to read the KeyCo icon");
     let icon_path =
-        Path::new(&env::var_os("OUT_DIR").expect("OUT_DIR is not set")).join("pico_keypad.ico");
+        Path::new(&env::var_os("OUT_DIR").expect("OUT_DIR is not set")).join("keyco.ico");
     fs::write(&icon_path, png_icon(&png)).expect("failed to generate the Windows icon file");
     let icon_path = icon_path.to_string_lossy();
 
     winres::WindowsResource::new()
         .set_icon(&icon_path)
         .compile()
-        .expect("failed to embed the Pico Keypad icon in the Windows executable");
+        .expect("failed to embed the KeyCo icon in the Windows executable");
 }
 
 fn png_icon(png: &[u8]) -> Vec<u8> {
@@ -38,7 +38,7 @@ fn png_icon(png: &[u8]) -> Vec<u8> {
 
     assert!(
         png.starts_with(PNG_SIGNATURE),
-        "Pico Keypad icon is not a PNG file"
+        "KeyCo icon is not a PNG file"
     );
     let width = u32::from_be_bytes(png[16..20].try_into().expect("PNG width is missing"));
     let height = u32::from_be_bytes(png[20..24].try_into().expect("PNG height is missing"));

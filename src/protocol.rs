@@ -42,9 +42,19 @@ impl LineDecoder {
     }
 }
 
+/// Device ids the desktop accepts in `hello`: the current KeyCo id and the
+/// id older firmware sent before the rename.
+pub const DEVICE_IDS: &[&str] = &["keyco", "pico-keypad"];
+
+pub fn is_known_device(device: &str) -> bool {
+    DEVICE_IDS.contains(&device)
+}
+
 pub fn valid_device_message(message: &Value) -> bool {
     match message.get("type").and_then(Value::as_str) {
-        Some("hello") => message["device"] == "pico-keypad" && message["protocol"] == 1,
+        Some("hello") => {
+            message["device"].as_str().is_some_and(is_known_device) && message["protocol"] == 1
+        }
         Some("pong") => true,
         Some("key") => {
             message["key"]
@@ -235,7 +245,7 @@ mod tests {
         assert_eq!(fixture["commands"][0], build_ping());
         assert_eq!(
             fixture["commands"][3],
-            build_display_text(&["PICO KEYPAD".into(), "1234567890123456".into()], true)
+            build_display_text(&["KEYCO".into(), "1234567890123456".into()], true)
         );
         assert_eq!(
             fixture["commands"][4],
@@ -307,13 +317,13 @@ mod tests {
     fn parses_firmware_hello_metadata() {
         let info = DeviceInfo::from_hello(&serde_json::json!({
             "type": "hello",
-            "device": "pico-keypad",
+            "device": "keyco",
             "protocol": 1,
             "display": {"ready": true, "width": 128, "height": 32, "buffer_bytes": 512},
             "matrix": {"rows": 3, "cols": 4, "row_pins": [18, 17, 16], "col_pins": [22, 21, 20, 19]},
             "encoder": {"a_pin": 26, "b_pin": 27, "button_pin": 28}
         })).unwrap();
-        assert_eq!(info.device.as_deref(), Some("pico-keypad"));
+        assert_eq!(info.device.as_deref(), Some("keyco"));
         assert_eq!(info.protocol, Some(1));
         assert_eq!(info.row_pins, vec![18, 17, 16]);
         assert_eq!(info.col_pins, vec![22, 21, 20, 19]);

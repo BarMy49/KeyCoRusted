@@ -2,7 +2,7 @@
   "events": [
     {
       "type": "hello",
-      "device": "pico-keypad",
+      "device": "keyco",
       "protocol": 1,
       "display": {
         "ready": true,
@@ -367,7 +367,7 @@
       "type": "display",
       "mode": "text",
       "lines": [
-        "PICO KEYPAD",
+        "KEYCO",
         "1234567890123456"
       ],
       "clear": true

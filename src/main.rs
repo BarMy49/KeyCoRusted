@@ -19,7 +19,7 @@ use clap::Parser;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Err(error) = gui::run(gui::Args::parse()) {
         rfd::MessageDialog::new()
-            .set_title("Pico Keypad could not start")
+            .set_title("KeyCo could not start")
             .set_description(error.to_string())
             .set_level(rfd::MessageLevel::Error)
             .show();
