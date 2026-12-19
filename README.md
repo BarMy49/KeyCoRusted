@@ -175,8 +175,8 @@ Hold **Key 1 for approximately 700 ms** to enter the existing built-in game mode
 | `disabled` | No keyboard action; optional display feedback still works. |
 | `macro` | **Keys and macro** in the app: a chain of steps. Pick a step type (press keys, type text, wait, show on screen, clear screen), fill it in and press **Add step**; for keys, pick each key from the list and press **Add key**. Steps can be moved up, down or removed. It is saved as a script using the commands below. |
 | `hotkey` | A single key or combination, for example `ctrl+shift+s`. Older mappings keep working and open in the step editor as one **Press keys** step; saving them stores a macro. |
-| `volume` | `volume_up`, `volume_down`, or `volume_mute`. Defaults to volume-bar feedback when no explicit display kind is selected. |
-| `media` | `media_play_pause`, `media_next`, `media_previous`, or `media_stop`. Defaults to current-media feedback. |
+| `volume` | `volume_up`, `volume_down`, or `volume_mute`. Defaults to volume feedback when no explicit display kind is selected: a speaker icon with more sound waves as the volume rises (crossed out when muted), the percentage and a level bar. |
+| `media` | `media_play_pause`, `media_next`, `media_previous`, or `media_stop`. Defaults to current-media feedback: a play, pause or stop symbol with the track title and artist, or a crossed-out note when nothing is playing. |
 | `toggle` | Alternates saved ON/OFF state and executes the corresponding branch, then shows the screen response chosen for the new state. |
 | `discord` | A supported Discord voice command; requires a working, permitted RPC session. |
 
@@ -268,14 +268,13 @@ OLED preview shows the desktop's intended content. Firmware acknowledgements and
 | Mode | Content |
 | --- | --- |
 | `static` | Previously converted image stored in `splash.bin`. |
-| `clock` | Large `HH:MM` across the whole 0.91" screen, with a bar along the bottom that fills over each minute. Use `date_time`, `text` or `custom` to show the date. |
+| `clock` | Large `HH:MM` across the whole 0.91" screen, with a bar along the bottom that fills over each minute. Use `date_time` or `custom` to show the date. |
 | `date_time` | Big `HH:MM`, the seconds in a lit badge on the right, a line under the time that fills over each minute, and a date strip such as `SAT 19.12.2026` with two dots that close in on it as the minute passes. **Seconds shown as** picks the line, the dots or both; **Blinking colon** makes the colon blink each second. |
-| `text` | Built-in time/date text rendered with configurable font and spacing. |
-| `custom` | User template rendered with configurable font and spacing. |
+| `custom` | Your own template, such as `{time}\n{date}`, rendered with configurable font, spacing and alignment. A saved `text` mode from older versions opens as `custom`. |
 
 Choose a mode, set idle timeout and refresh interval in seconds, then click **Save splash settings**. Saving also requests a preview. **Preview** uses the engine's currently saved/applied splash settings, so save edited fields first. Static **Load image...** selects a PNG, converts and saves its buffer, and attempts to show it when connected. It does not replace the Pico's firmware boot image.
 
-Intervals and idle timeouts are clamped to 0.2–86,400 seconds. Text/custom modes allow 8–24 px fonts, 0–8 px line spacing, and `left` or `center` alignment; larger text may leave room for fewer lines. Dynamic modes refresh after idle activation; static mode does not need repeated updates. Device input and action display updates affect the idle timer.
+Intervals and idle timeouts are clamped to 0.2–86,400 seconds. Custom mode allows 8–24 px fonts, 0–8 px line spacing, and `left` or `center` alignment; larger text may leave room for fewer lines. Dynamic modes refresh after idle activation; static mode does not need repeated updates. Device input and action display updates affect the idle timer.
 
 Custom template placeholders use the computer's local time, in the keypad language and date format from Settings:
 
@@ -319,9 +318,9 @@ Keep the client secret and `discord_token.json` private: they are stored as plai
 
 Discord puts voice settings changed by an app back as they were when the app disconnects, for example when you quit KeyCoRusted.
 
-**Showing the result.** A `discord` action's default display response is `discord_status`. After Discord confirms the change, the OLED shows `MUTED`, `DEAFENED` or `UNMUTED` (or the setting a non-mute action changed) and then returns to the splash after the idle timeout. While a mute or deafen key uses this display, a mute or deafen you change in Discord itself is shown the same way.
+**Showing the result.** A `discord` action's default display response is `discord_status`. After Discord confirms the change, the OLED shows a status screen: a microphone or headphones icon, crossed out when it is off, next to a large `MUTED`, `DEAFENED` or `UNMUTED` (or the setting a non-mute action changed) and a detail line. Volume actions show the percentage with a level bar. The screen then returns to the splash after the idle timeout. While a mute or deafen key uses this display, a mute or deafen you change in Discord itself is shown the same way.
 
-**Custom pictures.** For mute, deafen and the other on/off Discord actions, set **Screen response** to **Custom images**: one picture for the on state (muted, deafened) and one for the off state. When the new state has a picture, the OLED shows it instead of the text. Leave a field empty to keep the text for that state. Use 128 × 32 high-contrast artwork, as for other images.
+**Custom pictures.** For mute, deafen and the other on/off Discord actions, set **Screen response** to **Custom images**: one picture for the on state (muted, deafened) and one for the off state. When the new state has a picture, the OLED shows it instead of the status screen. Leave a field empty to keep the status screen for that state. Use 128 × 32 high-contrast artwork, as for other images.
 
 Rich Presence can share activity information with Discord. Disable it if you do not want that information published. It is separate from Windows media and volume controls, which do not require Discord.
 

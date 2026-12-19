@@ -59,6 +59,7 @@ const STRINGS: &[(&str, [&str; 2])] = &[
     ("media", ["MEDIA", "MEDIA"]),
     ("no_media", ["No media", "Brak multimediow"]),
     ("no_title", ["No title", "Brak tytulu"]),
+    ("nothing_playing", ["NOTHING PLAYING", "NIC NIE GRA"]),
     ("closed", ["CLOSED", "ZAMKN."]),
     ("open", ["OPEN", "OTWARTE"]),
     ("loading", ["LOAD", "LADOW."]),
@@ -269,7 +270,6 @@ const POLISH_UI: &[(&str, &str)] = &[
     ("Discord status", "Stan Discorda"),
     // Splash modes and options.
     ("Static image", "Obraz statyczny"),
-    ("Clock and date text", "Zegar i data jako tekst"),
     ("Big clock", "Duży zegar"),
     ("Date and time", "Data i godzina"),
     ("Custom template", "Własny szablon"),

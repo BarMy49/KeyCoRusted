@@ -16,17 +16,15 @@ use crate::{
     actions::{
         ACTION_DISABLED, ACTION_DISCORD, ACTION_TOGGLE, Action, ActionRunner, DISPLAY_DISCORD,
         DISPLAY_IMAGE, DISPLAY_MEDIA, DISPLAY_NONE, DISPLAY_TEXT, DISPLAY_VOLUME,
-        discord_status_lines, discord_toggle_state, discord_voice_fields_for_steps,
-        discord_voice_state, display_lines_from_value, event_id_from_message,
+        discord_status_lines, discord_status_screen, discord_toggle_state,
+        discord_voice_fields_for_steps, discord_voice_state, display_lines_from_value,
+        event_id_from_message,
     },
     discord::{AuthState, DiscordSession},
     events::UiEventSender,
     execution::{ActionWorker, Work, WorkerEvent},
     protocol::{self, DeviceInfo},
-    splash::{
-        self, SPLASH_MODE_CLOCK, SPLASH_MODE_CUSTOM, SPLASH_MODE_STATIC, SPLASH_MODE_TEXT,
-        SplashConfig,
-    },
+    splash::{self, SPLASH_MODE_CLOCK, SPLASH_MODE_CUSTOM, SPLASH_MODE_STATIC, SplashConfig},
     store::{ActionStore, AppSettings, PresenceSettings},
     system,
 };
@@ -87,7 +85,7 @@ pub enum EngineCommand {
     RunAction(Action),
     ActionDisplay(u64, Vec<String>),
     ActionCompleted(u64, Result<(), String>),
-    SystemStatusReady(u64, Vec<String>),
+    SystemStatusReady(u64, Vec<String>, Option<Vec<u8>>),
     SetSplash(SplashConfig),
     SaveSplash(Vec<u8>),
     SendBuffer(Vec<u8>),
@@ -423,13 +421,13 @@ impl EngineActor {
                     }
                 }
             }
-            EngineCommand::SystemStatusReady(sequence, lines) => {
+            EngineCommand::SystemStatusReady(sequence, lines, buffer) => {
                 self.status_in_flight = false;
                 if let Some(worker) = self.status_thread.take() {
                     let _ = worker.join();
                 }
                 if sequence == self.display_sequence {
-                    self.complete_system_status(lines);
+                    self.complete_system_status(lines, buffer);
                 }
                 if let Some((pending_sequence, kind)) = self.pending_status.take()
                     && pending_sequence == self.display_sequence
@@ -1224,16 +1222,18 @@ impl EngineActor {
             DISPLAY_VOLUME => self.send_system_status(DISPLAY_VOLUME),
             DISPLAY_MEDIA => self.send_system_status(DISPLAY_MEDIA),
             DISPLAY_DISCORD => {
-                let lines = self
+                let settings = self
                     .discord
                     .as_ref()
-                    .and_then(|client| {
-                        discord_status_lines("discord-mute", &client.voice_settings, &self.locale())
-                    })
-                    .unwrap_or_else(|| {
-                        vec!["DISCORD".into(), self.locale().text("not_signed_in").into()]
-                    });
-                self.send_text(lines);
+                    .map(|client| client.voice_settings.clone());
+                let shown = settings
+                    .is_some_and(|settings| self.send_discord_status("discord-mute", &settings));
+                if !shown {
+                    self.send_text(vec![
+                        "DISCORD".into(),
+                        self.locale().text("not_signed_in").into(),
+                    ]);
+                }
             }
             _ => {}
         }
@@ -1259,12 +1259,16 @@ impl EngineActor {
                 if is_media {
                     thread::sleep(Duration::from_millis(300));
                 }
-                let lines = if is_media {
-                    system::media_display_lines(&system::media_status(), &locale)
+                let (lines, buffer) = if is_media {
+                    let status = system::media_status();
+                    let buffer = splash::media_buffer(&system::media_screen(&status, &locale)).ok();
+                    (system::media_display_lines(&status, &locale), buffer)
                 } else {
-                    system::volume_display_lines(&system::volume_status(), &locale)
+                    let status = system::volume_status();
+                    let buffer = splash::volume_buffer(&status, &locale).ok();
+                    (system::volume_display_lines(&status, &locale), buffer)
                 };
-                let _ = sender.send(EngineCommand::SystemStatusReady(sequence, lines));
+                let _ = sender.send(EngineCommand::SystemStatusReady(sequence, lines, buffer));
             }) {
             Ok(worker) => self.status_thread = Some(worker),
             Err(error) => {
@@ -1274,10 +1278,22 @@ impl EngineActor {
         }
     }
 
-    fn complete_system_status(&mut self, lines: Vec<String>) {
+    fn complete_system_status(&mut self, lines: Vec<String>, buffer: Option<Vec<u8>>) {
         let lines = self.render_display_lines(lines);
-        let _ = self.events.send(UiEvent::DisplayLines(lines.clone()));
-        let _ = self.send_json(&protocol::build_display_text(&lines, true));
+        let image = buffer
+            .filter(|_| {
+                !self.device_info.as_ref().is_some_and(|info| {
+                    info.has_display_geometry() && !info.has_supported_display()
+                })
+            })
+            .and_then(|buffer| Some((protocol::build_display_image(&buffer).ok()?, buffer)));
+        if let Some((message, buffer)) = image {
+            let _ = self.events.send(UiEvent::DisplayBuffer(buffer));
+            let _ = self.send_json(&message);
+        } else {
+            let _ = self.events.send(UiEvent::DisplayLines(lines.clone()));
+            let _ = self.send_json(&protocol::build_display_text(&lines, true));
+        }
         self.arm_splash_timer();
         self.last_status_line = lines.join(" ").trim().to_owned();
         self.update_presence_activity();
@@ -1355,13 +1371,6 @@ impl EngineActor {
             splash::SPLASH_MODE_DATE_TIME => {
                 splash::date_time_buffer(&time, &self.splash_config).map(Some)
             }
-            SPLASH_MODE_TEXT => splash::text_buffer(
-                &splash::clock_lines(&time),
-                self.splash_config.font_size,
-                &self.splash_config.alignment,
-                self.splash_config.line_spacing,
-            )
-            .map(Some),
             SPLASH_MODE_CUSTOM => splash::text_buffer(
                 &splash::render_template(&self.splash_config.template, &time),
                 self.splash_config.font_size,
@@ -1609,7 +1618,20 @@ impl EngineActor {
                 return true;
             }
         }
-        match discord_status_lines(&value, settings, &self.locale()) {
+        self.send_discord_status(&value, settings)
+    }
+
+    /// Shows the default Discord status screen for `value`: the drawn icon screen, or its
+    /// text lines when the screen cannot be drawn (for example with no fonts installed).
+    fn send_discord_status(&mut self, value: &str, settings: &Value) -> bool {
+        let locale = self.locale();
+        if let Some(buffer) = discord_status_screen(value, settings, &locale)
+            .and_then(|screen| splash::discord_buffer(&screen).ok())
+        {
+            self.send_buffer(buffer);
+            return true;
+        }
+        match discord_status_lines(value, settings, &locale) {
             Some(lines) => {
                 self.send_text(lines);
                 true

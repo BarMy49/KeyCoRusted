@@ -10,13 +10,11 @@ use crate::i18n::Locale;
 use crate::protocol::{DISPLAY_BUFFER_SIZE, DISPLAY_HEIGHT, DISPLAY_TEXT_MAX_CHARS, DISPLAY_WIDTH};
 
 pub const SPLASH_MODE_STATIC: &str = "static";
-pub const SPLASH_MODE_TEXT: &str = "text";
 pub const SPLASH_MODE_CLOCK: &str = "clock";
 pub const SPLASH_MODE_CUSTOM: &str = "custom";
 pub const SPLASH_MODE_DATE_TIME: &str = "date_time";
 pub const SPLASH_MODES: &[&str] = &[
     SPLASH_MODE_STATIC,
-    SPLASH_MODE_TEXT,
     SPLASH_MODE_CLOCK,
     SPLASH_MODE_DATE_TIME,
     SPLASH_MODE_CUSTOM,
@@ -58,6 +56,13 @@ impl Default for SplashConfig {
 
 impl SplashConfig {
     pub fn normalized(mut self) -> Self {
+        // The old "Clock and date text" mode was removed: custom does the same.
+        if self.mode == "text" {
+            self.mode = SPLASH_MODE_CUSTOM.into();
+            if self.template.trim().is_empty() {
+                self.template = "{time}\n{date}".into();
+            }
+        }
         if !SPLASH_MODES.contains(&self.mode.as_str()) {
             self.mode = SPLASH_MODE_STATIC.into();
         }
@@ -150,15 +155,6 @@ pub fn time_info(locale: &Locale) -> TimeInfo {
         second: now.second(),
         month_short: locale.month_short(today).into(),
     }
-}
-
-pub fn clock_lines(info: &TimeInfo) -> Vec<String> {
-    vec![
-        "     KEYCO".into(),
-        format!("   {}", info.time),
-        format!("  {}", info.date),
-        info.weekday.chars().take(16).collect(),
-    ]
 }
 
 pub fn render_template(template: &str, info: &TimeInfo) -> Vec<String> {
@@ -284,12 +280,291 @@ pub fn date_time_buffer(info: &TimeInfo, config: &SplashConfig) -> Result<Vec<u8
     Ok(image_to_buffer(&image))
 }
 
+/// The default Discord status screen: a microphone or headphones icon on the left, crossed
+/// out when it is off, then a large title and a detail line, or a level bar for volumes.
+pub fn discord_buffer(screen: &crate::actions::DiscordScreen) -> Result<Vec<u8>, String> {
+    const ICON: i32 = 30;
+    const RIGHT: u32 = 38;
+    let font = load_font(40, true)?;
+    let mut image = GrayImage::new(DISPLAY_WIDTH as u32, DISPLAY_HEIGHT as u32);
+    let mut set = |x: i32, y: i32, lit: bool| {
+        if (0..DISPLAY_WIDTH as i32).contains(&x) && (0..DISPLAY_HEIGHT as i32).contains(&y) {
+            image.put_pixel(x as u32, y as u32, Luma([if lit { 255 } else { 0 }]));
+        }
+    };
+    let ring = |x: i32, y: i32, cx: f32, cy: f32, r: f32| {
+        let d = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+        d >= r - 1.6 && d <= r + 0.4
+    };
+    for y in 0..ICON {
+        for x in 0..ICON {
+            let lit = if screen.headphones {
+                // Headband arc over two ear cups.
+                (y <= 17 && ring(x, y, 14.5, 17.0, 12.5))
+                    || ((2..=8).contains(&x) && (16..=28).contains(&y))
+                    || ((21..=27).contains(&x) && (16..=28).contains(&y))
+            } else {
+                // Capsule, the cradle under it, the stand and its base.
+                let capsule = (10..=19).contains(&x)
+                    && ((6..=14).contains(&y)
+                        || ((x as f32 - 14.5).powi(2) + (y as f32 - 6.0).powi(2)) <= 20.5
+                        || ((x as f32 - 14.5).powi(2) + (y as f32 - 14.0).powi(2)) <= 20.5);
+                let cradle = (12..=22).contains(&y) && ring(x, y, 14.5, 12.0, 9.5);
+                let stand = (13..=16).contains(&x) && (22..=26).contains(&y);
+                let base = (8..=21).contains(&x) && (26..=28).contains(&y);
+                capsule || cradle || stand || base
+            };
+            set(x, y, lit);
+        }
+    }
+    if screen.crossed {
+        // A dark cut with a lit slash inside, corner to corner.
+        for step in 0..=ICON * 4 {
+            let t = step as f32 / (ICON * 4) as f32;
+            let (x, y) = (1.0 + t * 27.0, 1.0 + t * 27.0);
+            for dy in -2..=2 {
+                let lit = (-1..=0).contains(&dy);
+                set(x as i32, y as i32 + dy, lit);
+            }
+        }
+    }
+
+    let width = DISPLAY_WIDTH as u32 - RIGHT;
+    let title = fitted_text(&screen.title, &font, width - 2, 14);
+    image::imageops::overlay(
+        &mut image,
+        &title,
+        RIGHT as i64,
+        (16 - title.height() as i64) / 2 + 1,
+    );
+    match screen.level {
+        Some(level) => {
+            let text = fitted_text(&screen.detail, &font, 32, 9);
+            image::imageops::overlay(&mut image, &text, RIGHT as i64, 21);
+            let (left, right) = (RIGHT + 36, DISPLAY_WIDTH as u32 - 2);
+            let filled = left + ((right - left) as f32 * level).round() as u32;
+            for y in 20..=30u32 {
+                for x in left..=right {
+                    let edge = y == 20 || y == 30 || x == left || x == right;
+                    let inside =
+                        (22..=28).contains(&y) && x >= left + 2 && x + 2 <= filled.max(left + 2);
+                    if edge || inside {
+                        image.put_pixel(x, y, Luma([255]));
+                    }
+                }
+            }
+        }
+        None => {
+            let detail = fitted_text(&screen.detail, &font, width - 2, 8);
+            image::imageops::overlay(&mut image, &detail, RIGHT as i64, 22);
+        }
+    }
+    // A thin divider between the icon and the text.
+    for y in 3..29 {
+        image.put_pixel(RIGHT - 4, y, Luma([255]));
+    }
+    Ok(image_to_buffer(&image))
+}
+
+/// The media screen: a play, pause or stop symbol (or a crossed-out note when nothing is
+/// playing) on the left, the track title in large text and the artist under it.
+pub fn media_buffer(screen: &crate::system::MediaScreen) -> Result<Vec<u8>, String> {
+    use crate::system::MediaIcon;
+    const RIGHT: u32 = 38;
+    let font = load_font(40, true)?;
+    let mut image = GrayImage::new(DISPLAY_WIDTH as u32, DISPLAY_HEIGHT as u32);
+    let mut set = |x: i32, y: i32, lit: bool| {
+        if (0..DISPLAY_WIDTH as i32).contains(&x) && (0..DISPLAY_HEIGHT as i32).contains(&y) {
+            image.put_pixel(x as u32, y as u32, Luma([if lit { 255 } else { 0 }]));
+        }
+    };
+    for y in 0..30i32 {
+        for x in 0..30i32 {
+            let lit = match screen.icon {
+                // A triangle pointing right.
+                MediaIcon::Play => (7..=26).contains(&x) && (y - 15).abs() * 2 <= (26 - x),
+                MediaIcon::Pause => {
+                    (6..=24).contains(&y) && ((7..=12).contains(&x) || (17..=22).contains(&x))
+                }
+                MediaIcon::Stop => (6..=24).contains(&y) && (5..=23).contains(&x),
+                MediaIcon::Nothing => {
+                    // A beamed pair of notes.
+                    let head = |cx: f32, cy: f32| {
+                        ((x as f32 - cx) / 4.2).powi(2) + ((y as f32 - cy) / 3.2).powi(2) <= 1.0
+                    };
+                    head(8.0, 23.0)
+                        || head(21.0, 20.0)
+                        || ((11..=12).contains(&x) && (6..=23).contains(&y))
+                        || ((24..=25).contains(&x) && (3..=20).contains(&y))
+                        || ((11..=25).contains(&x) && {
+                            let top = 6 - (x - 11) * 3 / 14;
+                            (top..=top + 3).contains(&y)
+                        })
+                }
+            };
+            set(x, y, lit);
+        }
+    }
+    if screen.icon == MediaIcon::Nothing {
+        for step in 0..=120 {
+            let t = step as f32 / 120.0;
+            let (x, y) = (1.0 + t * 27.0, 1.0 + t * 27.0);
+            for dy in -2..=2 {
+                set(x as i32, y as i32 + dy, (-1..=0).contains(&dy));
+            }
+        }
+    }
+    for y in 3..29 {
+        image.put_pixel(RIGHT - 4, y, Luma([255]));
+    }
+
+    let width = DISPLAY_WIDTH as u32 - RIGHT - 1;
+    let title = fitted_line(&screen.title.to_uppercase(), &font, width, 13, 9);
+    if screen.detail.is_empty() {
+        let y = (DISPLAY_HEIGHT as i64 - title.height() as i64) / 2;
+        image::imageops::overlay(&mut image, &title, RIGHT as i64, y);
+    } else {
+        image::imageops::overlay(
+            &mut image,
+            &title,
+            RIGHT as i64,
+            (16 - title.height() as i64) / 2 + 1,
+        );
+        let detail = fitted_line(&screen.detail.to_uppercase(), &font, width, 8, 7);
+        image::imageops::overlay(&mut image, &detail, RIGHT as i64, 22);
+    }
+    Ok(image_to_buffer(&image))
+}
+
+/// The system volume screen: a speaker with sound waves (crossed out when muted or
+/// unavailable), VOLUME in large text, and the percentage beside a level bar.
+pub fn volume_buffer(
+    status: &crate::system::VolumeStatus,
+    locale: &crate::i18n::Locale,
+) -> Result<Vec<u8>, String> {
+    const RIGHT: u32 = 38;
+    let font = load_font(40, true)?;
+    let mut image = GrayImage::new(DISPLAY_WIDTH as u32, DISPLAY_HEIGHT as u32);
+    let level = status.level.min(100);
+    let crossed = status.muted || !status.available;
+    // More waves for a louder volume: none at 0, up to three.
+    let waves = if crossed {
+        0
+    } else {
+        (level as f32 / 34.0).ceil() as u32
+    };
+    let mut set = |x: i32, y: i32, lit: bool| {
+        if (0..DISPLAY_WIDTH as i32).contains(&x) && (0..DISPLAY_HEIGHT as i32).contains(&y) {
+            image.put_pixel(x as u32, y as u32, Luma([if lit { 255 } else { 0 }]));
+        }
+    };
+    for y in 0..30i32 {
+        for x in 0..30i32 {
+            let body = (2..=6).contains(&x) && (11..=19).contains(&y);
+            let cone = (7..=14).contains(&x) && (y - 15).abs() <= 4 + (x - 7);
+            let wave = (1..=waves).any(|index| {
+                let r = 3.0 + index as f32 * 4.5;
+                let d = ((x as f32 - 13.0).powi(2) + (y as f32 - 15.0).powi(2)).sqrt();
+                x > 15 && d >= r - 1.4 && d <= r + 0.2 && (y - 15).abs() as f32 <= r * 0.75
+            });
+            set(x, y, body || cone || wave);
+        }
+    }
+    if crossed {
+        for step in 0..=120 {
+            let t = step as f32 / 120.0;
+            let (x, y) = (1.0 + t * 27.0, 1.0 + t * 27.0);
+            for dy in -2..=2 {
+                set(x as i32, y as i32 + dy, (-1..=0).contains(&dy));
+            }
+        }
+    }
+    for y in 3..29 {
+        image.put_pixel(RIGHT - 4, y, Luma([255]));
+    }
+
+    let width = DISPLAY_WIDTH as u32 - RIGHT - 1;
+    let title = fitted_line(&locale.text("volume").to_uppercase(), &font, width, 13, 9);
+    image::imageops::overlay(
+        &mut image,
+        &title,
+        RIGHT as i64,
+        (16 - title.height() as i64) / 2 + 1,
+    );
+    if !status.available {
+        let detail = fitted_line(
+            &locale.text("unavailable").to_uppercase(),
+            &font,
+            width,
+            8,
+            7,
+        );
+        image::imageops::overlay(&mut image, &detail, RIGHT as i64, 22);
+        return Ok(image_to_buffer(&image));
+    }
+    let label = if status.muted {
+        locale.text("muted").to_uppercase()
+    } else {
+        format!("{level}%")
+    };
+    let text = fitted_text(&label, &font, 34, 9);
+    image::imageops::overlay(&mut image, &text, RIGHT as i64, 21);
+    let (left, right) = (RIGHT + 38, DISPLAY_WIDTH as u32 - 2);
+    let filled = left + ((right - left) * level) / 100;
+    for y in 20..=30u32 {
+        for x in left..=right {
+            let edge = y == 20 || y == 30 || x == left || x == right;
+            let inside = !status.muted
+                && (22..=28).contains(&y)
+                && x >= left + 2
+                && x + 2 <= filled.max(left + 2);
+            // A muted bar keeps its level as a dotted outline of the fill.
+            let dotted = status.muted && y == 25 && x > left + 1 && x + 1 < filled && x % 2 == 0;
+            if edge || inside || dotted {
+                image.put_pixel(x, y, Luma([255]));
+            }
+        }
+    }
+    Ok(image_to_buffer(&image))
+}
+
+/// Like `fitted_text`, but a text that would have to shrink below `min_height` to fit is
+/// cut short with ".." instead, so long titles stay readable.
+fn fitted_line(
+    text: &str,
+    font: &FontArc,
+    max_width: u32,
+    max_height: u32,
+    min_height: u32,
+) -> GrayImage {
+    let mut candidate = text.trim().to_owned();
+    let mut cut = false;
+    loop {
+        let shown = if cut {
+            format!("{}..", candidate.trim_end())
+        } else {
+            candidate.clone()
+        };
+        let rendered = fitted_text(&shown, font, max_width, max_height);
+        if (rendered.height() >= min_height && rendered.width() <= max_width)
+            || candidate.chars().count() <= 1
+        {
+            return rendered;
+        }
+        candidate.pop();
+        cut = true;
+    }
+}
+
 /// Renders `text` at the largest size whose lit pixels fit in `max_width` × `max_height`,
 /// cropped to those pixels. Font metrics put a lot of empty space above digits, so fitting
 /// the drawn pixels rather than the font size is what makes the digits fill the screen.
 fn fitted_text(text: &str, font: &FontArc, max_width: u32, max_height: u32) -> GrayImage {
     let mut best = GrayImage::new(1, 1);
-    for size in (8..=64).rev() {
+    // Drawn pixels are never taller than about 0.75 of the font size, so larger sizes
+    // than this cannot fit and are skipped.
+    let largest = (max_height * 2).clamp(8, 64);
+    for size in (8..=largest).rev() {
         let scale = PxScale::from(size as f32);
         let (width, _) = text_size(scale, font, text);
         let mut canvas = GrayImage::new(width + 8, size * 2);
@@ -326,26 +601,52 @@ pub fn text_buffer(
     let font_size = font_size.clamp(8, 24) as f32;
     let line_spacing = line_spacing.min(8) as i32;
     let font = load_font(font_size as u32, true)?;
-    let mut image = GrayImage::new(DISPLAY_WIDTH as u32, DISPLAY_HEIGHT as u32);
-    let mut y = 0i32;
-    for line in lines {
-        if y + font_size as i32 > DISPLAY_HEIGHT as i32 {
+    let center = alignment == "center";
+    let width = DISPLAY_WIDTH as i32;
+    let height = DISPLAY_HEIGHT as i32;
+
+    // Keep only the lines that fit on the screen at this size.
+    let lines: Vec<String> = lines
+        .iter()
+        .map(|line| line.trim().chars().take(DISPLAY_TEXT_MAX_CHARS).collect())
+        .collect();
+    let mut shown = 0;
+    let mut block_height = 0;
+    for index in 0..lines.len() {
+        let next = block_height + if index > 0 { line_spacing } else { 0 } + font_size as i32;
+        if next > height {
             break;
         }
-        let text: String = line.chars().take(DISPLAY_TEXT_MAX_CHARS).collect();
-        let x = if alignment == "center" {
-            ((DISPLAY_WIDTH as i32 - text_width(&text, &font, font_size) as i32) / 2).max(0)
+        block_height = next;
+        shown += 1;
+    }
+
+    let mut image = GrayImage::new(DISPLAY_WIDTH as u32, DISPLAY_HEIGHT as u32);
+    let mut y = if center {
+        (height - block_height) / 2
+    } else {
+        0
+    };
+    for text in lines.iter().take(shown) {
+        // A line wider than the screen is drawn smaller so it is not cut off.
+        let mut size = font_size;
+        while size > 8.0 && text_width(text, &font, size) as i32 > width {
+            size -= 1.0;
+        }
+        let x = if center {
+            ((width - text_width(text, &font, size) as i32) / 2).max(0)
         } else {
             0
         };
+        let y_offset = ((font_size - size) / 2.0) as i32;
         draw_text_mut(
             &mut image,
             Luma([255]),
             x,
-            y,
-            PxScale::from(font_size),
+            y + y_offset,
+            PxScale::from(size),
             &font,
-            &text,
+            text,
         );
         y += font_size as i32 + line_spacing;
     }
@@ -523,6 +824,193 @@ mod tests {
             render_template("{time_short} | {cpu}", &info),
             vec!["12:34", "{cpu}"]
         );
+    }
+
+    #[test]
+    fn discord_screen_draws_icon_title_and_level() {
+        use crate::actions::discord_status_screen;
+        let locale = crate::i18n::Locale::default();
+        let settings = serde_json::json!({
+            "mute": true, "deaf": false, "input": {"volume": 60.0}, "output": {"volume": 100.0}
+        });
+        let dump = std::env::var_os("KEYCORUSTED_DISCORD_PNG");
+        for (index, (value, settings)) in [
+            (
+                "discord-mute",
+                serde_json::json!({"mute": false, "deaf": false}),
+            ),
+            ("discord-mute", settings.clone()),
+            (
+                "discord-deafen",
+                serde_json::json!({"mute": true, "deaf": true}),
+            ),
+            ("discord-volume-up", settings.clone()),
+            ("discord-output-up", settings.clone()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let screen = discord_status_screen(value, &settings, &locale).unwrap();
+            let buffer = discord_buffer(&screen).unwrap();
+            assert_eq!(buffer.len(), DISPLAY_BUFFER_SIZE);
+            let icon_lit = (0..30)
+                .flat_map(|x| (0..30).map(move |y| (x, y)))
+                .filter(|&(x, y)| buffer[x + (y / 8) * DISPLAY_WIDTH] & (1 << (y & 7)) != 0)
+                .count();
+            assert!(icon_lit > 60, "{value}: icon missing");
+            if let Some(directory) = &dump {
+                image_buffer_preview(&buffer)
+                    .unwrap()
+                    .save(std::path::Path::new(directory).join(format!("discord{index}.png")))
+                    .unwrap();
+            }
+        }
+        let muted = discord_status_screen("discord-mute", &settings, &locale).unwrap();
+        assert!(muted.crossed && !muted.headphones);
+        let volume = discord_status_screen("discord-output-up", &settings, &locale).unwrap();
+        assert_eq!(volume.level, Some(1.0));
+    }
+
+    #[test]
+    fn media_screen_draws_icon_title_and_artist() {
+        use crate::system::{MediaStatus, media_screen};
+        let locale = crate::i18n::Locale::default();
+        let status = |title: &str, artist: &str, state: &str| MediaStatus {
+            title: title.into(),
+            artist: artist.into(),
+            status: state.into(),
+            available: true,
+            error: String::new(),
+        };
+        let dump = std::env::var_os("KEYCORUSTED_MEDIA_PNG");
+        for (index, status) in [
+            status("Bohemian Rhapsody", "Queen", "Playing"),
+            status(
+                "A very long track title that will not fit",
+                "Some Artist Name Here",
+                "Paused",
+            ),
+            status("Intro", "", "Stopped"),
+            status("", "", "Closed"),
+            MediaStatus::default(),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let buffer = media_buffer(&media_screen(status, &locale)).unwrap();
+            assert_eq!(buffer.len(), DISPLAY_BUFFER_SIZE);
+            let lit = |x0: usize, x1: usize| {
+                (x0..x1)
+                    .flat_map(|x| (0..DISPLAY_HEIGHT).map(move |y| (x, y)))
+                    .filter(|&(x, y)| buffer[x + (y / 8) * DISPLAY_WIDTH] & (1 << (y & 7)) != 0)
+                    .count()
+            };
+            assert!(lit(0, 30) > 60, "icon missing for screen {index}");
+            assert!(
+                lit(38, DISPLAY_WIDTH) > 60,
+                "text missing for screen {index}"
+            );
+            if let Some(directory) = &dump {
+                image_buffer_preview(&buffer)
+                    .unwrap()
+                    .save(std::path::Path::new(directory).join(format!("media{index}.png")))
+                    .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn volume_screen_draws_speaker_and_level() {
+        use crate::system::VolumeStatus;
+        let locale = crate::i18n::Locale::default();
+        let status = |level, muted, available| VolumeStatus {
+            level,
+            muted,
+            available,
+            error: String::new(),
+        };
+        let dump = std::env::var_os("KEYCORUSTED_VOLUME_PNG");
+        for (index, status) in [
+            status(100, false, true),
+            status(55, false, true),
+            status(12, false, true),
+            status(40, true, true),
+            status(0, false, false),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let buffer = volume_buffer(status, &locale).unwrap();
+            assert_eq!(buffer.len(), DISPLAY_BUFFER_SIZE);
+            if let Some(directory) = &dump {
+                image_buffer_preview(&buffer)
+                    .unwrap()
+                    .save(std::path::Path::new(directory).join(format!("volume{index}.png")))
+                    .unwrap();
+            }
+        }
+        let lit = |buffer: &[u8]| buffer.iter().map(|byte| byte.count_ones()).sum::<u32>();
+        assert!(
+            lit(&volume_buffer(&status(100, false, true), &locale).unwrap())
+                > lit(&volume_buffer(&status(10, false, true), &locale).unwrap()),
+            "a louder volume fills more of the bar"
+        );
+    }
+
+    #[test]
+    fn old_text_mode_opens_as_custom() {
+        let empty = SplashConfig {
+            mode: "text".into(),
+            template: String::new(),
+            ..SplashConfig::default()
+        }
+        .normalized();
+        assert_eq!(empty.mode, SPLASH_MODE_CUSTOM);
+        assert_eq!(empty.template, "{time}\n{date}");
+        let kept = SplashConfig {
+            mode: "text".into(),
+            template: "{time_short}".into(),
+            ..SplashConfig::default()
+        }
+        .normalized();
+        assert_eq!(kept.template, "{time_short}");
+    }
+
+    #[test]
+    fn centered_text_lines_are_centered() {
+        let info = TimeInfo {
+            time: "12:34:56".into(),
+            time_short: "12:34".into(),
+            date: "01.02.2026".into(),
+            date_short: "01.02".into(),
+            weekday: "Monday".into(),
+            weekday_short: "Mon".into(),
+            second: 56,
+            month_short: "Feb".into(),
+        };
+        let lines = render_template("{time}\n{date}\n{weekday}", &info);
+        assert_eq!(lines[0], "12:34:56");
+        assert_eq!(lines[1], "01.02.2026");
+
+        let lit = |buffer: &[u8], x: usize, y: usize| {
+            buffer[x + (y / 8) * DISPLAY_WIDTH] & (1 << (y & 7)) != 0
+        };
+        let buffer = text_buffer(&lines, 15, "center", 2).unwrap();
+        // Two 15 px lines fit; each is centered on its own.
+        for rows in [0..16, 16..32] {
+            let columns: Vec<usize> = (0..DISPLAY_WIDTH)
+                .filter(|&x| rows.clone().any(|y| lit(&buffer, x, y)))
+                .collect();
+            let (left, right) = (columns[0], DISPLAY_WIDTH - 1 - columns[columns.len() - 1]);
+            assert!(
+                left.abs_diff(right) <= 3,
+                "line not centered: {left} vs {right}"
+            );
+            assert!(left > 10, "line starts at the left edge");
+        }
+        // A smaller font fits the weekday as well.
+        let small = text_buffer(&lines, 9, "center", 1).unwrap();
+        assert!((24..32).any(|y| (0..DISPLAY_WIDTH).any(|x| lit(&small, x, y))));
     }
 
     #[test]

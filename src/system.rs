@@ -76,7 +76,6 @@ pub fn volume_display_lines(status: &VolumeStatus, locale: &Locale) -> Vec<Strin
 }
 
 pub fn media_display_lines(status: &MediaStatus, locale: &Locale) -> Vec<String> {
-    let no_title = || locale.text("no_title").to_owned();
     if !status.available {
         return vec![
             locale.text("media").into(),
@@ -98,26 +97,7 @@ pub fn media_display_lines(status: &MediaStatus, locale: &Locale) -> Vec<String>
             locale.text("no_media").into(),
         ];
     }
-    let title = clean_media_text(&status.title);
-    let artist = clean_media_text(&status.artist);
-    let (title, artist) = if !artist.is_empty() {
-        (if title.is_empty() { no_title() } else { title }, artist)
-    } else if let Some((left, right)) = [" - ", " – ", " — ", " | "]
-        .iter()
-        .find_map(|separator| {
-            title
-                .split_once(separator)
-                .map(|(left, right)| (left.trim().to_owned(), right.trim().to_owned()))
-        })
-        .filter(|(left, right)| !left.is_empty() && !right.is_empty())
-    {
-        (right, left)
-    } else {
-        (
-            if title.is_empty() { no_title() } else { title },
-            String::new(),
-        )
-    };
+    let (title, artist) = media_track(status, locale);
     let mut lines = vec![
         format!(
             "{} {}",
@@ -137,6 +117,78 @@ pub fn media_display_lines(status: &MediaStatus, locale: &Locale) -> Vec<String>
     }
     lines.truncate(4);
     lines
+}
+
+/// The title and artist of the playing track, split out of a "Artist - Title" title when
+/// the player gives no artist.
+fn media_track(status: &MediaStatus, locale: &Locale) -> (String, String) {
+    let no_title = || locale.text("no_title").to_owned();
+    let title = clean_media_text(&status.title);
+    let artist = clean_media_text(&status.artist);
+    if !artist.is_empty() {
+        (if title.is_empty() { no_title() } else { title }, artist)
+    } else if let Some((left, right)) = [" - ", " – ", " — ", " | "]
+        .iter()
+        .find_map(|separator| {
+            title
+                .split_once(separator)
+                .map(|(left, right)| (left.trim().to_owned(), right.trim().to_owned()))
+        })
+        .filter(|(left, right)| !left.is_empty() && !right.is_empty())
+    {
+        (right, left)
+    } else {
+        (
+            if title.is_empty() { no_title() } else { title },
+            String::new(),
+        )
+    }
+}
+
+/// The playback symbol drawn on the media screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaIcon {
+    Play,
+    Pause,
+    Stop,
+    /// A music note, crossed out: nothing is playing or media is unavailable.
+    Nothing,
+}
+
+/// What the media screen shows: a playback icon, the title and the artist (or a status).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaScreen {
+    pub icon: MediaIcon,
+    pub title: String,
+    pub detail: String,
+}
+
+pub fn media_screen(status: &MediaStatus, locale: &Locale) -> MediaScreen {
+    if !status.available {
+        return MediaScreen {
+            icon: MediaIcon::Nothing,
+            title: locale.text("media").into(),
+            detail: locale.text("unavailable").into(),
+        };
+    }
+    if !media_has_track(status) {
+        return MediaScreen {
+            icon: MediaIcon::Nothing,
+            title: locale.text("no_media").to_uppercase(),
+            detail: locale.text("nothing_playing").into(),
+        };
+    }
+    let (title, artist) = media_track(status, locale);
+    let icon = match playback_label(&status.status, locale).as_str() {
+        label if label == locale.text("play") => MediaIcon::Play,
+        label if label == locale.text("pause") => MediaIcon::Pause,
+        _ => MediaIcon::Stop,
+    };
+    MediaScreen {
+        icon,
+        title,
+        detail: artist,
+    }
 }
 
 pub fn media_has_track(status: &MediaStatus) -> bool {
@@ -168,14 +220,16 @@ fn oled_line(value: &str) -> String {
 }
 
 fn playback_label(value: &str, locale: &Locale) -> String {
-    match value
-        .trim()
-        .rsplit('.')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase()
-        .as_str()
+    let value = value.trim();
+    // Accept "Playing", "PlaybackStatus.Playing", "4" and "...PlaybackStatus(4)".
+    let value = match value
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once('('))
     {
+        Some((_, number)) => number,
+        None => value.rsplit('.').next().unwrap_or(""),
+    };
+    match value.to_ascii_lowercase().as_str() {
         "0" | "closed" => locale.text("closed").into(),
         "1" | "opened" => locale.text("open").into(),
         "2" | "changing" => locale.text("loading").into(),
@@ -307,7 +361,18 @@ fn windows_media_status_once(deadline: Instant) -> windows::core::Result<MediaSt
     };
     let properties = wait_operation(session.TryGetMediaPropertiesAsync()?, deadline)?;
     let playback = session.GetPlaybackInfo()?.PlaybackStatus()?;
-    let status = format!("{playback:?}");
+    // The Debug form of this enum is "GlobalSystemMediaTransportControlsSessionPlaybackStatus(4)",
+    // which no label matches, so store the state name instead.
+    let status = match playback.0 {
+        0 => "Closed",
+        1 => "Opened",
+        2 => "Changing",
+        3 => "Stopped",
+        4 => "Playing",
+        5 => "Paused",
+        _ => "",
+    }
+    .to_owned();
     Ok(MediaStatus {
         title: properties.Title()?.to_string(),
         artist: properties.Artist()?.to_string(),
@@ -441,6 +506,30 @@ mod tests {
             )[1],
             "UNAVAILABLE"
         );
+    }
+
+    #[test]
+    fn playing_media_shows_the_play_icon() {
+        let locale = Locale::default();
+        for (state, icon) in [
+            ("Playing", MediaIcon::Play),
+            (
+                "GlobalSystemMediaTransportControlsSessionPlaybackStatus(4)",
+                MediaIcon::Play,
+            ),
+            ("Paused", MediaIcon::Pause),
+            ("5", MediaIcon::Pause),
+            ("Stopped", MediaIcon::Stop),
+        ] {
+            let status = MediaStatus {
+                title: "Song".into(),
+                artist: "Band".into(),
+                status: state.into(),
+                available: true,
+                error: String::new(),
+            };
+            assert_eq!(media_screen(&status, &locale).icon, icon, "{state}");
+        }
     }
 
     #[test]
