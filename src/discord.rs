@@ -40,19 +40,14 @@ pub struct DiscordIpc {
 #[cfg(windows)]
 impl DiscordIpc {
     pub fn connect(client_id: &str) -> Result<Self, String> {
-        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-        use windows::Win32::System::Pipes::{PIPE_NOWAIT, SetNamedPipeHandleState};
-
         let mut last_error = String::from("Discord IPC pipe not found");
         for pipe_index in 0..10 {
             let path = PathBuf::from(format!(r"\\?\pipe\discord-ipc-{pipe_index}"));
-            match OpenOptions::new().access_mode(0x3).open(path) {
+            // GENERIC_READ | GENERIC_WRITE. The pipe stays in blocking mode: switching a
+            // client handle to PIPE_NOWAIT needs FILE_WRITE_ATTRIBUTES and fails with
+            // "Access denied" otherwise, so reads are polled with PeekNamedPipe instead.
+            match OpenOptions::new().read(true).write(true).open(path) {
                 Ok(pipe) => {
-                    let mode = PIPE_NOWAIT;
-                    let handle = windows::Win32::Foundation::HANDLE(pipe.as_raw_handle());
-                    unsafe { SetNamedPipeHandleState(handle, Some(&mode), None, None) }.map_err(
-                        |error| format!("Cannot configure nonblocking Discord IPC: {error}"),
-                    )?;
                     let mut client = Self {
                         pipe,
                         receive_buffer: Vec::new(),
@@ -70,6 +65,17 @@ impl DiscordIpc {
         self.send_frame(1, payload)
     }
 
+    fn bytes_available(&self) -> Result<u32, String> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{Foundation::HANDLE, System::Pipes::PeekNamedPipe};
+
+        let handle = HANDLE(self.pipe.as_raw_handle());
+        let mut available = 0u32;
+        unsafe { PeekNamedPipe(handle, None, 0, None, Some(&mut available), None) }
+            .map_err(|error| format!("Discord IPC closed: {error}"))?;
+        Ok(available)
+    }
+
     fn send_frame(&mut self, opcode: u32, payload: &Value) -> Result<(), String> {
         let body = serde_json::to_vec(payload).map_err(|error| error.to_string())?;
         self.send_bytes(opcode, &body)
@@ -85,13 +91,15 @@ impl DiscordIpc {
     }
 
     pub fn read_available(&mut self) -> Result<Vec<Value>, String> {
-        let mut chunk = [0u8; 4096];
-        match self.pipe.read(&mut chunk) {
-            Ok(0) => return Err("Discord IPC closed".into()),
-            Ok(count) => self.receive_buffer.extend_from_slice(&chunk[..count]),
-            Err(error) if error.raw_os_error() == Some(232) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(error) => return Err(error.to_string()),
+        let available = self.bytes_available()?;
+        if available > 0 {
+            let mut chunk = [0u8; 4096];
+            let wanted = (available as usize).min(chunk.len());
+            match self.pipe.read(&mut chunk[..wanted]) {
+                Ok(0) => return Err("Discord IPC closed".into()),
+                Ok(count) => self.receive_buffer.extend_from_slice(&chunk[..count]),
+                Err(error) => return Err(error.to_string()),
+            }
         }
         let mut frames = Vec::new();
         for (opcode, body) in decode_frames(&mut self.receive_buffer)? {
