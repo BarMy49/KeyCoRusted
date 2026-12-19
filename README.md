@@ -15,6 +15,7 @@ Desktop configuration files stay on the PC; the app sends the Pico individual co
 - [Requirements](#requirements)
 - [Build and run](#build-and-run)
 - [Connect your Pico](#connect-your-pico)
+- [Firmware](#firmware)
 - [Everyday use](#everyday-use)
 - [Action reference](#action-reference)
 - [Display and splash](#display-and-splash)
@@ -103,6 +104,33 @@ When no port is selected or remembered, automatic detection chooses a single una
 Firmware emits `hello` with hardware metadata only at device startup, so the app has no device details page. A connection opened later still receives events and pong responses without that message.
 
 The desktop sends only commands the firmware implements. A new device feature needs both sides: the firmware command and the desktop code that uses it.
+
+## Firmware
+
+The Pico runs the MicroPython firmware in [firmware/](firmware). Copy every file and the `secret/` folder to the Pico's root (for example with Thonny or `mpremote`). `main.py` starts on power-up.
+
+**Inputs**
+- Scans the 3 × 4 key matrix with 30 ms debounce and sends `key` events with `down`/`up` for keys 1–12.
+- Reads the rotary encoder by quadrature state and sends `cw`/`ccw` steps once per detent. `ENCODER_DETENT_STATES` and `ENCODER_REVERSE` in `config.py` adapt it to encoders that count twice per click or turn the wrong way. The push button sends `button_down`/`button_up`.
+
+**Display**
+- Drives the 0.91" SSD1306 128 × 32 OLED over I²C at 400 kHz. It retries writes, recovers a stuck bus by clocking it free, and re-initializes the display every 3 seconds while it is missing.
+- Updates only the part of the screen that changed, which keeps frequent splash refreshes light on the bus.
+- Draws a **PICO KEYPAD / USB READY** boot screen at start-up and again when the desktop disconnects.
+- Handles three display modes from the desktop: `text` (up to four 16-character lines, wrapped), `image` (a full 512-byte frame, base64-encoded) and `clear`. Each command is answered with an `ack` or an `error`.
+
+**Connection**
+- Sends a `hello` with the device name, protocol version, display state and pin layout at start-up.
+- Answers `ping` with `pong`, so the desktop can tell a live device from a merely open port.
+- Reports unknown commands and display failures as `error` messages instead of stopping.
+
+**Built-in games**
+Holding **Key 1 for 700 ms** switches the Pico into games mode, sends `mode: secret`, and pauses desktop actions; holding Key 1 again returns to normal mode and the boot screen. In the menu, tap Key 1 to pick a game and press Key 2 to start it.
+- **Horse Run**: jump over trees (hold for a higher jump) and stay low under birds. It speeds up as the score rises and keeps a high score for the session.
+- **Cube Escape**: flip the cube between the top and bottom of the screen to dodge oncoming blocks, with the same rising speed and session high score.
+
+**Configuration**
+[firmware/config.py](firmware/config.py) holds the pins, I²C speed and retries, debounce and loop timing, encoder settings, and the games-mode hold time and keys.
 
 ## Everyday use
 
