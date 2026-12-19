@@ -64,7 +64,9 @@ impl Screen {
                     .map(Vec::from)
                     .ok_or_else(|| "Import a splash image first".into()),
                 splash::SPLASH_MODE_CLOCK => splash::clock_buffer(&splash::time_info()),
-                splash::SPLASH_MODE_DATE_TIME => splash::date_time_buffer(&splash::time_info()),
+                splash::SPLASH_MODE_DATE_TIME => {
+                    splash::date_time_buffer(&splash::time_info(), config)
+                }
                 splash::SPLASH_MODE_MEDIA => media_buffer(snapshot, elapsed),
                 splash::SPLASH_MODE_DASHBOARD => dashboard_buffer(snapshot),
                 splash::SPLASH_MODE_TEXT => splash::text_buffer(

@@ -217,6 +217,12 @@ fn initialize_window(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
             .collect(),
     ));
     ui.set_splash_alignments(model(vec!["left".into(), "center".into()]));
+    ui.set_splash_seconds_styles(model(
+        splash::SECONDS_STYLES
+            .iter()
+            .map(|style| SharedString::from(*style))
+            .collect(),
+    ));
     ui.set_action_event("Key 1 press".into());
     ui.set_action_kind(ACTION_DISABLED.into());
     ui.set_volume_value(VOLUME_VALUES[0].into());
@@ -1076,6 +1082,12 @@ fn splash_config_from_widgets(ui: &MainWindow) -> SplashConfig {
         font_size: parse_int(ui.get_splash_font_size(), 8, 24, 12),
         alignment: valid_or(&ui.get_splash_alignment(), &["left", "center"], "left"),
         line_spacing: parse_int(ui.get_splash_line_spacing(), 0, 8, 2),
+        seconds_style: valid_or(
+            &ui.get_splash_seconds_style(),
+            splash::SECONDS_STYLES,
+            "both",
+        ),
+        blink_colon: ui.get_splash_blink_colon(),
     }
     .normalized()
 }
@@ -1088,6 +1100,8 @@ fn set_splash_fields(ui: &MainWindow, config: &SplashConfig) {
     ui.set_splash_font_size(config.font_size.to_string().into());
     ui.set_splash_line_spacing(config.line_spacing.to_string().into());
     ui.set_splash_alignment(config.alignment.clone().into());
+    ui.set_splash_seconds_style(config.seconds_style.clone().into());
+    ui.set_splash_blink_colon(config.blink_colon);
 }
 
 fn format_float(value: f64) -> String {

@@ -703,6 +703,9 @@ export component MainWindow inherits Window {
     in-out property <string> splash-line-spacing: "";
     in-out property <[string]> splash-alignments;
     in-out property <string> splash-alignment: "";
+    in-out property <[string]> splash-seconds-styles;
+    in-out property <string> splash-seconds-style: "both";
+    in-out property <bool> splash-blink-colon: false;
 
     in-out property <[string]> log-lines;
 
@@ -1685,6 +1688,30 @@ export component MainWindow inherits Window {
                                             ComboBox {
                                                 model: root.splash-alignments;
                                                 current-value <=> root.splash-alignment;
+                                            }
+                                        }
+                                    }
+
+                                    if root.splash-mode == "date_time": HorizontalLayout {
+                                        spacing: 24px;
+
+                                        Field {
+                                            label: "Seconds shown as";
+                                            horizontal-stretch: 1;
+
+                                            ComboBox {
+                                                model: root.splash-seconds-styles;
+                                                current-value <=> root.splash-seconds-style;
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: end;
+                                            horizontal-stretch: 1;
+
+                                            Switch {
+                                                text: "Blinking colon";
+                                                checked <=> root.splash-blink-colon;
                                             }
                                         }
                                     }

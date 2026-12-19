@@ -31,7 +31,13 @@ pub struct SplashConfig {
     pub font_size: u32,
     pub alignment: String,
     pub line_spacing: u32,
+    /// How the date_time mode marks the seconds: "line", "dots" or "both".
+    pub seconds_style: String,
+    /// Whether the date_time colon blinks every second.
+    pub blink_colon: bool,
 }
+
+pub const SECONDS_STYLES: &[&str] = &["both", "line", "dots"];
 
 impl Default for SplashConfig {
     fn default() -> Self {
@@ -43,6 +49,8 @@ impl Default for SplashConfig {
             font_size: 12,
             alignment: "left".into(),
             line_spacing: 2,
+            seconds_style: "both".into(),
+            blink_colon: false,
         }
     }
 }
@@ -65,6 +73,9 @@ impl SplashConfig {
             self.alignment = "left".into();
         }
         self.line_spacing = self.line_spacing.min(8);
+        if !SECONDS_STYLES.contains(&self.seconds_style.as_str()) {
+            self.seconds_style = "both".into();
+        }
         self
     }
 }
@@ -196,7 +207,7 @@ pub fn clock_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
 /// The date-and-time splash for the 128 × 32 OLED: big HH:MM on the left, the seconds in an inverted badge on the right, and a date strip
 /// ("SAT 19 DEC") along the bottom, under a line that fills over each minute, with two
 /// dots that close in on the date as the minute passes.
-pub fn date_time_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
+pub fn date_time_buffer(info: &TimeInfo, config: &SplashConfig) -> Result<Vec<u8>, String> {
     const TOP_HEIGHT: u32 = 22;
     const BADGE_WIDTH: u32 = 38;
     let font = load_font(40, true)?;
@@ -206,7 +217,14 @@ pub fn date_time_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
     let time = fitted_text(&info.time_short, &font, time_width, TOP_HEIGHT);
     let time_x = (time_width - time.width()) / 2;
     let time_y = (TOP_HEIGHT - time.height()) / 2;
-    image::imageops::overlay(&mut image, &time, time_x as i64, time_y as i64);
+    // HH:MM is fitted once with its colon, so blinking never moves the digits.
+    let colon_hidden = config.blink_colon && info.second % 2 == 1;
+    let colon = time.width() * 2 / 5..time.width() * 3 / 5;
+    for (x, y, pixel) in time.enumerate_pixels() {
+        if pixel[0] >= 128 && !(colon_hidden && colon.contains(&x)) {
+            image.put_pixel(time_x + x, time_y + y, Luma([255]));
+        }
+    }
 
     // Seconds: dark digits in a lit badge with clipped corners.
     let badge_x = DISPLAY_WIDTH as u32 - BADGE_WIDTH;
@@ -234,9 +252,11 @@ pub fn date_time_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
     }
 
     // A line under the time that fills over each minute, then the date strip.
-    let filled = (info.second.min(59) + 1) * DISPLAY_WIDTH as u32 / 60;
-    for x in 0..filled {
-        image.put_pixel(x, TOP_HEIGHT, Luma([255]));
+    if config.seconds_style != "dots" {
+        let filled = (info.second.min(59) + 1) * DISPLAY_WIDTH as u32 / 60;
+        for x in 0..filled {
+            image.put_pixel(x, TOP_HEIGHT, Luma([255]));
+        }
     }
     let weekday: String = info.weekday.chars().take(3).collect();
     let day = info.date.split('.').next().unwrap_or_default();
@@ -249,9 +269,11 @@ pub fn date_time_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
     let dot_y = strip_y + date_text.height() / 2 - 1;
     let left_dot = info.second.min(59) * date_x.saturating_sub(4) / 59;
     let right_dot = DISPLAY_WIDTH as u32 - 2 - left_dot;
-    for x in [left_dot, right_dot] {
-        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            image.put_pixel(x + dx, dot_y + dy, Luma([255]));
+    if config.seconds_style != "line" {
+        for x in [left_dot, right_dot] {
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                image.put_pixel(x + dx, dot_y + dy, Luma([255]));
+            }
         }
     }
     Ok(image_to_buffer(&image))
@@ -552,11 +574,27 @@ mod tests {
             second,
             month_short: "Dec".into(),
         };
-        let (Ok(even), Ok(odd)) = (date_time_buffer(&info(42)), date_time_buffer(&info(43))) else {
+        let config = |style: &str, blink_colon| SplashConfig {
+            seconds_style: style.into(),
+            blink_colon,
+            ..SplashConfig::default()
+        };
+        let render = |second, style, blink| date_time_buffer(&info(second), &config(style, blink));
+        let (Ok(even), Ok(odd)) = (render(42, "both", false), render(43, "both", false)) else {
             return; // No Windows fonts on this machine.
         };
         assert_eq!(even.len(), DISPLAY_BUFFER_SIZE);
         assert_ne!(even, odd, "the seconds change");
+        let lit_count = |buffer: &[u8]| buffer.iter().map(|byte| byte.count_ones()).sum::<u32>();
+        let both = lit_count(&even);
+        let line = lit_count(&render(42, "line", false).unwrap());
+        let dots = lit_count(&render(42, "dots", false).unwrap());
+        assert!(line < both && dots < both && line != dots);
+        let blinking = lit_count(&render(43, "both", true).unwrap());
+        assert!(
+            blinking < lit_count(&odd),
+            "an odd second hides the blinking colon"
+        );
         if std::env::var_os("KEYCORUSTED_SPLASH_ASCII").is_some() {
             for y in 0..DISPLAY_HEIGHT {
                 let row: String = (0..DISPLAY_WIDTH)
