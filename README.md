@@ -26,6 +26,7 @@ Desktop configuration files stay on the PC; the app sends the Pico individual co
 - [Architecture and source guide](#architecture-and-source-guide)
 - [Serial protocol](#serial-protocol)
 - [Development and verification](#development-and-verification)
+- [License](#license)
 
 ## Features
 
@@ -667,3 +668,11 @@ Remove-Item Env:KEYCORUSTED_LIVE_PORT
 ```
 
 This requires an available Windows desktop, opens/hides an isolated test window, and checks ten connect/display/hide/show/disconnect cycles using display-only actions. It is not visual inspection of every widget or a test of arbitrary keyboard injection. Do not run live checks simultaneously or while another app holds the same COM port.
+
+## License
+
+KeyCoRusted, both the desktop app and the firmware, is licensed under the [Apache License 2.0](LICENSE). You may use it, change it and share your own versions, including commercially, as long as you:
+
+- keep the [LICENSE](LICENSE) and [NOTICE](NOTICE) files,
+- say that your version is based on KeyCoRusted and link to <https://github.com/BarMy49/KeyCoRusted>, and
+- mark the files you changed.
