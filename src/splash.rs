@@ -12,10 +12,12 @@ pub const SPLASH_MODE_STATIC: &str = "static";
 pub const SPLASH_MODE_TEXT: &str = "text";
 pub const SPLASH_MODE_CLOCK: &str = "clock";
 pub const SPLASH_MODE_CUSTOM: &str = "custom";
+pub const SPLASH_MODE_DATE_TIME: &str = "date_time";
 pub const SPLASH_MODES: &[&str] = &[
     SPLASH_MODE_STATIC,
     SPLASH_MODE_TEXT,
     SPLASH_MODE_CLOCK,
+    SPLASH_MODE_DATE_TIME,
     SPLASH_MODE_CUSTOM,
 ];
 
@@ -117,6 +119,8 @@ pub struct TimeInfo {
     pub date_short: String,
     pub weekday: String,
     pub second: u32,
+    /// Three-letter month name, such as Dec.
+    pub month_short: String,
 }
 
 pub fn time_info() -> TimeInfo {
@@ -128,6 +132,7 @@ pub fn time_info() -> TimeInfo {
         date_short: format!("{:02}/{:02}", now.day(), now.month()),
         weekday: now.format("%A").to_string(),
         second: now.second(),
+        month_short: now.format("%b").to_string(),
     }
 }
 
@@ -183,6 +188,77 @@ pub fn clock_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
     for bar_y in BAR_TOP..DISPLAY_HEIGHT as u32 {
         for bar_x in 0..filled {
             image.put_pixel(bar_x, bar_y, Luma([255]));
+        }
+    }
+    Ok(image_to_buffer(&image))
+}
+
+/// The date-and-time splash for the 128 × 32 OLED: big HH:MM on the left with a colon that
+/// blinks every second, the seconds in an inverted badge on the right, and a date strip
+/// ("SAT 19 DEC") along the bottom with a dot that walks across it once a minute.
+pub fn date_time_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
+    const TOP_HEIGHT: u32 = 22;
+    const BADGE_WIDTH: u32 = 38;
+    let font = load_font(40, true)?;
+    let mut image = GrayImage::new(DISPLAY_WIDTH as u32, DISPLAY_HEIGHT as u32);
+
+    // Fit HH:MM once with the colon so blinking never changes its size or position.
+    let time_width = DISPLAY_WIDTH as u32 - BADGE_WIDTH - 4;
+    let time = fitted_text(&info.time_short, &font, time_width, TOP_HEIGHT);
+    let time_x = (time_width - time.width()) / 2;
+    let time_y = (TOP_HEIGHT - time.height()) / 2;
+    let blink_off = info.second % 2 == 1;
+    let colon_left = time.width() * 2 / 5;
+    let colon_right = time.width() * 3 / 5;
+    for (x, y, pixel) in time.enumerate_pixels() {
+        let in_colon = (colon_left..colon_right).contains(&x);
+        if pixel[0] >= 128 && !(blink_off && in_colon) {
+            image.put_pixel(time_x + x, time_y + y, Luma([255]));
+        }
+    }
+
+    // Seconds: dark digits in a lit badge with clipped corners.
+    let badge_x = DISPLAY_WIDTH as u32 - BADGE_WIDTH;
+    for y in 0..TOP_HEIGHT {
+        for x in badge_x..DISPLAY_WIDTH as u32 {
+            let corner =
+                (y == 0 || y == TOP_HEIGHT - 1) && (x == badge_x || x == DISPLAY_WIDTH as u32 - 1);
+            if !corner {
+                image.put_pixel(x, y, Luma([255]));
+            }
+        }
+    }
+    let seconds = fitted_text(
+        &format!("{:02}", info.second.min(59)),
+        &font,
+        BADGE_WIDTH - 8,
+        TOP_HEIGHT - 6,
+    );
+    let seconds_x = badge_x + (BADGE_WIDTH - seconds.width()) / 2;
+    let seconds_y = (TOP_HEIGHT - seconds.height()) / 2;
+    for (x, y, pixel) in seconds.enumerate_pixels() {
+        if pixel[0] >= 128 {
+            image.put_pixel(seconds_x + x, seconds_y + y, Luma([0]));
+        }
+    }
+
+    // Date strip with a dot marking how far into the minute we are.
+    let weekday: String = info.weekday.chars().take(3).collect();
+    let day = info.date.split('.').next().unwrap_or_default();
+    let date = format!("{} {} {}", weekday, day, info.month_short).to_uppercase();
+    let date_text = fitted_text(&date, &font, 100, 8);
+    let strip_y = DISPLAY_HEIGHT as u32 - date_text.height();
+    let date_x = (DISPLAY_WIDTH as u32 - date_text.width()) / 2;
+    image::imageops::overlay(&mut image, &date_text, date_x as i64, strip_y as i64);
+    let dot_y = strip_y + date_text.height() / 2;
+    let travel = |second: u32| second.min(59) * (date_x.saturating_sub(4)) / 59;
+    let left_dot = travel(info.second);
+    let right_dot = DISPLAY_WIDTH as u32 - 2 - left_dot;
+    for (x, y) in [(left_dot, dot_y), (right_dot, dot_y)] {
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            if y + dy < DISPLAY_HEIGHT as u32 {
+                image.put_pixel(x + dx, y + dy - 1, Luma([255]));
+            }
         }
     }
     Ok(image_to_buffer(&image))
@@ -420,6 +496,7 @@ mod tests {
             date_short: "01/02".into(),
             weekday: "Monday".into(),
             second: 56,
+            month_short: "Feb".into(),
         };
         assert_eq!(
             render_template("{time_short} | {cpu}", &info),
@@ -436,6 +513,7 @@ mod tests {
             date_short: "19/12".into(),
             weekday: "Saturday".into(),
             second,
+            month_short: "Dec".into(),
         };
         let Ok(buffer) = clock_buffer(&info(29)) else {
             return; // No Windows fonts on this machine.
@@ -467,6 +545,38 @@ mod tests {
                 }
             }
             preview.save(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn date_time_splash_blinks_the_colon_and_shows_seconds() {
+        let info = |second| TimeInfo {
+            time: format!("21:49:{second:02}"),
+            time_short: "21:49".into(),
+            date: "19.12.2026".into(),
+            date_short: "19/12".into(),
+            weekday: "Saturday".into(),
+            second,
+            month_short: "Dec".into(),
+        };
+        let (Ok(even), Ok(odd)) = (date_time_buffer(&info(42)), date_time_buffer(&info(43))) else {
+            return; // No Windows fonts on this machine.
+        };
+        assert_eq!(even.len(), DISPLAY_BUFFER_SIZE);
+        assert_ne!(even, odd, "the colon blinks and the seconds change");
+        if std::env::var_os("KEYCORUSTED_SPLASH_ASCII").is_some() {
+            for y in 0..DISPLAY_HEIGHT {
+                let row: String = (0..DISPLAY_WIDTH)
+                    .map(|x| {
+                        if even[x + (y / 8) * DISPLAY_WIDTH] & (1 << (y & 7)) != 0 {
+                            '#'
+                        } else {
+                            '.'
+                        }
+                    })
+                    .collect();
+                eprintln!("{row}");
+            }
         }
     }
 

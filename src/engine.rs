@@ -1335,6 +1335,9 @@ impl EngineActor {
         let buffer = match self.splash_config.mode.as_str() {
             SPLASH_MODE_STATIC => Ok(splash::load_buffer(&self.data_dir.join("splash.bin"))),
             SPLASH_MODE_CLOCK => splash::clock_buffer(&splash::time_info()).map(Some),
+            splash::SPLASH_MODE_DATE_TIME => {
+                splash::date_time_buffer(&splash::time_info()).map(Some)
+            }
             SPLASH_MODE_TEXT => splash::text_buffer(
                 &splash::clock_lines(&splash::time_info()),
                 self.splash_config.font_size,
