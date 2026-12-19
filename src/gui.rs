@@ -20,7 +20,7 @@ use crate::{
         DISPLAY_MEDIA, DISPLAY_NONE, DISPLAY_TEXT, DISPLAY_VOLUME, MEDIA_VALUES, VOLUME_VALUES,
     },
     engine::{EngineCommand, EngineHandle, PortInfo, UiEvent},
-    protocol::{DISPLAY_HEIGHT, DISPLAY_WIDTH, DeviceInfo},
+    protocol::{DISPLAY_HEIGHT, DISPLAY_WIDTH},
     splash::{self, SPLASH_MODE_STATIC, SPLASH_MODES, SplashConfig},
     store::{
         ActionStore, AppSettings, EVENTS, PresenceSettings, app_data_dir, event_id, event_label,
@@ -174,7 +174,6 @@ fn initialize_window(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
     ui.set_connected(false);
     ui.set_device_busy(false);
     ui.set_encoder_step_label(SharedString::default());
-    set_device_details(ui, None);
     ui.set_action_events(model(
         EVENTS
             .iter()
@@ -646,7 +645,6 @@ fn poll_engine_events(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
                     }
                 }
             }
-            UiEvent::DeviceInfo(info) => set_device_details(ui, info.as_ref()),
             UiEvent::DeviceMode(busy) => ui.set_device_busy(busy),
             UiEvent::Log(message) => log_line(ui, state, &message),
             UiEvent::KeyState { key, pressed } if (1..=12).contains(&key) => {
@@ -735,111 +733,6 @@ fn poll_engine_events(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
             }
         }
     }
-}
-
-fn set_device_details(ui: &MainWindow, info: Option<&DeviceInfo>) {
-    let Some(info) = info else {
-        ui.set_device_name("Not detected".into());
-        ui.set_device_protocol("Waiting for firmware metadata".into());
-        ui.set_device_display_details("Display information unavailable".into());
-        ui.set_device_matrix_details("Matrix information unavailable".into());
-        ui.set_device_encoder_details("Encoder information unavailable".into());
-        ui.set_device_info_note("Firmware sends hardware details only at device startup. A later connection works without them.".into());
-        ui.set_device_info_warning(false);
-        return;
-    };
-
-    ui.set_device_name(info.device.as_deref().unwrap_or("Unknown firmware").into());
-    let protocol = info
-        .protocol
-        .map(|version| format!("Protocol {version}"))
-        .unwrap_or_else(|| "Protocol unknown".into());
-    ui.set_device_protocol(protocol.into());
-
-    let display = match (
-        info.display_ready,
-        info.display_width,
-        info.display_height,
-        info.display_buffer_bytes,
-    ) {
-        (Some(ready), Some(width), Some(height), Some(bytes)) => format!(
-            "{} · {width} × {height} px · {bytes} bytes",
-            if ready { "Ready" } else { "Unavailable" },
-        ),
-        (Some(ready), _, _, _) => {
-            if ready {
-                "Ready".into()
-            } else {
-                "Unavailable".into()
-            }
-        }
-        _ => "Not reported".into(),
-    };
-    ui.set_device_display_details(display.into());
-
-    let rows = if info.row_pins.is_empty() {
-        "rows unknown".into()
-    } else {
-        format!("rows GP{}", join_pins(&info.row_pins))
-    };
-    let cols = if info.col_pins.is_empty() {
-        "columns unknown".into()
-    } else {
-        format!("columns GP{}", join_pins(&info.col_pins))
-    };
-    let matrix_size = match (info.matrix_rows, info.matrix_cols) {
-        (Some(rows), Some(cols)) => format!("{rows} × {cols}"),
-        _ => "Matrix".into(),
-    };
-    ui.set_device_matrix_details(format!("{matrix_size} · {rows} · {cols}").into());
-
-    let pin = |name: &str, value: Option<i64>| value.map(|pin| format!("{name} GP{pin}"));
-    let encoder_pins = [
-        pin("A", info.encoder_a_pin),
-        pin("B", info.encoder_b_pin),
-        pin("Button", info.encoder_button_pin),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
-    ui.set_device_encoder_details(if encoder_pins.is_empty() {
-        "Not reported".into()
-    } else {
-        encoder_pins.join(" · ").into()
-    });
-
-    let mut warnings = Vec::new();
-    let unsupported_protocol = info.protocol.is_some_and(|version| version != 1);
-    let unsupported_display = info.has_display_geometry() && !info.has_supported_display();
-    if unsupported_protocol {
-        warnings.push("This app supports firmware protocol 1".to_owned());
-    }
-    if unsupported_display {
-        warnings.push(format!(
-            "This app expects a {DISPLAY_WIDTH}×{DISPLAY_HEIGHT} OLED with a {}-byte buffer",
-            crate::protocol::DISPLAY_BUFFER_SIZE
-        ));
-    }
-    if let Some(error) = &info.display_error {
-        warnings.push(format!("OLED error: {error}"));
-    }
-    if warnings.is_empty() && info.protocol.is_none() {
-        warnings.push("Firmware metadata is incomplete.".to_owned());
-    }
-    if warnings.is_empty() && info.display_ready == Some(false) {
-        warnings
-            .push("The display is unavailable; the firmware will retry initialization.".to_owned());
-    }
-    let warning = !warnings.is_empty();
-    ui.set_device_info_note(warnings.join(" ").into());
-    ui.set_device_info_warning(warning);
-}
-
-fn join_pins(pins: &[i64]) -> String {
-    pins.iter()
-        .map(i64::to_string)
-        .collect::<Vec<_>>()
-        .join(", GP")
 }
 
 fn set_key_pressed(ui: &MainWindow, key: i32, pressed: bool) {

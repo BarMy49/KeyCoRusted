@@ -447,41 +447,6 @@ component Card {
     }
 }
 
-component DetailRow {
-    in property <string> label;
-    in property <string> value;
-    in property <string> extra;
-
-    vertical-stretch: 0;
-
-    HorizontalLayout {
-        spacing: 16px;
-
-        Text {
-            text: root.label;
-            color: Theme.text-muted;
-            font-size: Theme.font-md;
-            width: 96px;
-        }
-
-        Text {
-            text: root.value;
-            color: Theme.text;
-            font-size: Theme.font-md;
-            wrap: word-wrap;
-            horizontal-stretch: 1;
-        }
-
-        if root.extra != "": Text {
-            text: root.extra;
-            color: Theme.text-subtle;
-            font-size: Theme.font-sm;
-            horizontal-alignment: end;
-            horizontal-stretch: 0;
-        }
-    }
-}
-
 component StatusPill {
     in property <string> text;
     in property <color> tone;
@@ -661,13 +626,6 @@ export component MainWindow inherits Window {
     in-out property <bool> device-busy: false;
     in-out property <string> encoder-step-label: "";
 
-    in-out property <string> device-name: "Not detected";
-    in-out property <string> device-protocol: "Waiting for firmware metadata";
-    in-out property <string> device-display-details: "Display information unavailable";
-    in-out property <string> device-matrix-details: "Matrix information unavailable";
-    in-out property <string> device-encoder-details: "Encoder information unavailable";
-    in-out property <string> device-info-note: "Connect to read firmware and hardware details.";
-    in-out property <bool> device-info-warning: false;
 
     changed port-index => {
         if root.port-index >= 0 && root.port-index < root.port-list.length {
@@ -1573,47 +1531,6 @@ export component MainWindow inherits Window {
                                             checked <=> root.start-minimized;
                                             toggled => { root.settings-changed(); }
                                         }
-                                    }
-                                }
-
-                                Card {
-                                    title: "Device details";
-
-                                    VerticalLayout {
-                                        spacing: 10px;
-
-                                        DetailRow {
-                                            label: "Firmware";
-                                            value: root.device-name;
-                                            extra: root.device-protocol;
-                                        }
-
-                                        Divider { }
-
-                                        DetailRow {
-                                            label: "OLED";
-                                            value: root.device-display-details;
-                                        }
-
-                                        Divider { }
-
-                                        DetailRow {
-                                            label: "Key matrix";
-                                            value: root.device-matrix-details;
-                                        }
-
-                                        Divider { }
-
-                                        DetailRow {
-                                            label: "Encoder";
-                                            value: root.device-encoder-details;
-                                        }
-                                    }
-
-                                    Caption {
-                                        text: root.device-info-note;
-                                        color: root.device-info-warning ? Theme.warning : Theme.text-subtle;
-                                        font-size: Theme.font-sm;
                                     }
                                 }
 

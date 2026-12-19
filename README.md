@@ -91,7 +91,7 @@ When no port is selected or remembered, automatic detection chooses a single una
 
 ### Firmware information versus connection health
 
-Firmware emits `hello` with hardware metadata only at device startup. Opening the desktop later does not request or recreate that message. A working late connection may therefore show **Waiting for firmware metadata** while still receiving events and pong responses. This alone is not a connection failure.
+Firmware emits `hello` with hardware metadata only at device startup, so the app has no device details page. A connection opened later still receives events and pong responses without that message.
 
 The desktop sends only commands implemented by the existing firmware. Do not reset or reflash a functioning device just to fill in the metadata panel.
 

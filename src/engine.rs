@@ -44,7 +44,6 @@ pub enum UiEvent {
         connected: bool,
         port: Option<String>,
     },
-    DeviceInfo(Option<DeviceInfo>),
     DeviceMode(bool),
     Log(String),
     KeyState {
@@ -467,7 +466,6 @@ impl EngineActor {
         self.device_info = None;
         self.device_responding = false;
         self.pending_key_one_tap = None;
-        let _ = self.events.send(UiEvent::DeviceInfo(None));
         let _ = self.events.send(UiEvent::DeviceMode(false));
         let selected = requested_port
             .filter(|port| !port.trim().is_empty())
@@ -534,7 +532,6 @@ impl EngineActor {
         self.device_info = None;
         self.pending_key_one_tap = None;
         let _ = self.events.send(UiEvent::DeviceMode(false));
-        let _ = self.events.send(UiEvent::DeviceInfo(None));
         if report {
             let _ = self.events.send(UiEvent::Status {
                 text: "Disconnected".into(),
@@ -649,9 +646,6 @@ impl EngineActor {
                 self.reset_display_session();
                 self.device_responding = false;
                 self.device_info = DeviceInfo::from_hello(&message);
-                let _ = self
-                    .events
-                    .send(UiEvent::DeviceInfo(self.device_info.clone()));
                 self.log(
                     "Unsupported firmware identity or protocol; waiting for compatible firmware"
                         .into(),
@@ -697,7 +691,6 @@ impl EngineActor {
                         self.device_mode = DeviceMode::Normal;
                         let _ = self.events.send(UiEvent::DeviceMode(false));
                     }
-                    let _ = self.events.send(UiEvent::DeviceInfo(Some(info.clone())));
                     self.publish_device_status();
                     if info.protocol != Some(1) {
                         self.log(format!(
@@ -931,7 +924,6 @@ impl EngineActor {
         let info = self.device_info.get_or_insert_with(DeviceInfo::default);
         info.display_ready = Some(ready);
         info.display_error = error;
-        let _ = self.events.send(UiEvent::DeviceInfo(Some(info.clone())));
         self.publish_device_status();
     }
 
@@ -1886,7 +1878,7 @@ mod tests {
 
     #[test]
     fn display_acknowledgements_and_errors_update_device_readiness() {
-        let (mut actor, events, directory) = actor_fixture();
+        let (mut actor, _events, directory) = actor_fixture();
         actor.port_name = Some("COM5".into());
         actor.device_responding = true;
         actor.handle_message(json!({
@@ -1908,7 +1900,6 @@ mod tests {
         let info = actor.device_info.as_ref().unwrap();
         assert_eq!(info.display_ready, Some(false));
         assert_eq!(info.display_error.as_deref(), Some("I2C write failed"));
-        assert!(events.try_iter().any(|event| matches!(event, UiEvent::DeviceInfo(Some(info)) if info.display_error.as_deref() == Some("I2C write failed"))));
         drop(actor);
         fs::remove_dir_all(directory).unwrap();
     }
