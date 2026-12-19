@@ -195,7 +195,8 @@ pub fn clock_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
 
 /// The date-and-time splash for the 128 × 32 OLED: big HH:MM on the left with a colon that
 /// blinks every second, the seconds in an inverted badge on the right, and a date strip
-/// ("SAT 19 DEC") along the bottom, under a line that fills over each minute.
+/// ("SAT 19 DEC") along the bottom, under a line that fills over each minute, with two
+/// dots that close in on the date as the minute passes.
 pub fn date_time_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
     const TOP_HEIGHT: u32 = 22;
     const BADGE_WIDTH: u32 = 38;
@@ -254,6 +255,15 @@ pub fn date_time_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
     let strip_y = DISPLAY_HEIGHT as u32 - date_text.height();
     let date_x = (DISPLAY_WIDTH as u32 - date_text.width()) / 2;
     image::imageops::overlay(&mut image, &date_text, date_x as i64, strip_y as i64);
+    // Two dots that travel in from the edges and meet beside the date as the minute ends.
+    let dot_y = strip_y + date_text.height() / 2 - 1;
+    let left_dot = info.second.min(59) * date_x.saturating_sub(4) / 59;
+    let right_dot = DISPLAY_WIDTH as u32 - 2 - left_dot;
+    for x in [left_dot, right_dot] {
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            image.put_pixel(x + dx, dot_y + dy, Luma([255]));
+        }
+    }
     Ok(image_to_buffer(&image))
 }
 
