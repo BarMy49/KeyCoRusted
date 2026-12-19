@@ -910,17 +910,17 @@ impl EngineActor {
             return;
         };
         let text = match self.device_mode {
-            DeviceMode::Secret => "Built-in game mode active Â· hold Key 1 to return".to_owned(),
+            DeviceMode::Secret => "Built-in game mode active · hold Key 1 to return".to_owned(),
             DeviceMode::Normal if !self.device_responding => {
-                format!("Connected to {port} Â· waiting for firmware")
+                format!("Connected to {port} · waiting for firmware")
             }
             DeviceMode::Normal => match self
                 .device_info
                 .as_ref()
                 .and_then(|info| info.display_ready)
             {
-                Some(true) => format!("Connected to {port} Â· OLED ready"),
-                Some(false) => format!("Connected to {port} Â· OLED unavailable"),
+                Some(true) => format!("Connected to {port} · OLED ready"),
+                Some(false) => format!("Connected to {port} · OLED unavailable"),
                 None => format!("Connected to {port}"),
             },
         };
@@ -1725,7 +1725,7 @@ impl EngineActor {
                 flags.push("DEAFENED");
             }
             if !flags.is_empty() {
-                parts.push(flags.join(" Â· "));
+                parts.push(flags.join(" · "));
             }
         }
         if !self.last_status_line.is_empty()

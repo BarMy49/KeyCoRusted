@@ -1,0 +1,274 @@
+# Polish translation of the KeyCo app window.
+# To add a language, copy this file to translations/<code>/LC_MESSAGES/ and translate each msgstr.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: pl\n"
+"Plural-Forms: nplurals=3; plural=(n==1 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+
+msgid "Action when off"
+msgstr "Akcja po wyłączeniu"
+
+msgid "Action when on"
+msgstr "Akcja po włączeniu"
+
+msgid "Actions"
+msgstr "Akcje"
+
+msgid "Activity log"
+msgstr "Dziennik zdarzeń"
+
+msgid "Alignment"
+msgstr "Wyrównanie"
+
+msgid "Apply settings"
+msgstr "Zastosuj ustawienia"
+
+msgid "Assigned actions"
+msgstr "Przypisane akcje"
+
+msgid "Blinking colon"
+msgstr "Migający dwukropek"
+
+msgid "Browse…"
+msgstr "Przeglądaj…"
+
+msgid "Clear"
+msgstr "Wyczyść"
+
+msgid "Client ID"
+msgstr "ID klienta"
+
+msgid "Client secret"
+msgstr "Sekret klienta"
+
+msgid "Connect"
+msgstr "Połącz"
+
+msgid "Connect on start"
+msgstr "Połącz przy starcie"
+
+msgid "Custom images"
+msgstr "Własne obrazy"
+
+msgid "Date format"
+msgstr "Format daty"
+
+msgid "Default"
+msgstr "Domyślna"
+
+msgid "Device"
+msgstr "Urządzenie"
+
+msgid "Device control"
+msgstr "Sterowanie urządzeniem"
+
+msgid "Disconnect"
+msgstr "Rozłącz"
+
+msgid "Discord Rich Presence"
+msgstr "Discord Rich Presence"
+
+msgid "Discord action"
+msgstr "Akcja Discorda"
+
+msgid "Discord application ID"
+msgstr "ID aplikacji Discord"
+
+msgid "Display response"
+msgstr "Reakcja ekranu"
+
+msgid "Enable Rich Presence"
+msgstr "Włącz Rich Presence"
+
+msgid "Encoder button"
+msgstr "Przycisk enkodera"
+
+msgid "Font size (8–24)"
+msgstr "Rozmiar czcionki (8–24)"
+
+msgid "Game mode"
+msgstr "Tryb gry"
+
+msgid "Hotkey"
+msgstr "Skrót klawiszowy"
+
+msgid "Idle (s)"
+msgstr "Bezczynność (s)"
+
+msgid "Image path"
+msgstr "Ścieżka obrazu"
+
+msgid "Image when deafened (path)"
+msgstr "Obraz po wyciszeniu wszystkiego (ścieżka)"
+
+msgid "Image when muted (path)"
+msgstr "Obraz po wyciszeniu (ścieżka)"
+
+msgid "Image when off (path)"
+msgstr "Obraz po wyłączeniu (ścieżka)"
+
+msgid "Image when on (path)"
+msgstr "Obraz po włączeniu (ścieżka)"
+
+msgid "Image when undeafened (path)"
+msgstr "Obraz po przywróceniu dźwięku (ścieżka)"
+
+msgid "Image when unmuted (path)"
+msgstr "Obraz po włączeniu mikrofonu (ścieżka)"
+
+msgid "Images"
+msgstr "Obrazy"
+
+msgid "Input"
+msgstr "Wejście"
+
+msgid "Insert key"
+msgstr "Wstaw klawisz"
+
+msgid "Key {}"
+msgstr "Klawisz {}"
+
+msgid "Language"
+msgstr "Język"
+
+msgid "Language and date"
+msgstr "Język i data"
+
+msgid "Line spacing (0–8)"
+msgstr "Odstęp linii (0–8)"
+
+msgid "Live"
+msgstr "Na żywo"
+
+msgid "Load image…"
+msgstr "Wczytaj obraz…"
+
+msgid "Macro"
+msgstr "Makro"
+
+msgid "Media"
+msgstr "Multimedia"
+
+msgid "Media action"
+msgstr "Akcja multimediów"
+
+msgid "Mode"
+msgstr "Tryb"
+
+msgid "Mute, deafen and other voice actions need the client secret: Discord asks you to authorize the app once. Progress and errors appear in the activity log."
+msgstr "Wyciszanie i inne akcje głosowe wymagają sekretu klienta: Discord raz poprosi o autoryzację aplikacji. Postęp i błędy pojawiają się w dzienniku zdarzeń."
+
+msgid "No activity yet."
+msgstr "Brak zdarzeń."
+
+msgid "Nothing assigned yet. Pick an input, choose a response and press Save."
+msgstr "Nic jeszcze nie przypisano. Wybierz wejście i reakcję, a potem naciśnij Zapisz."
+
+msgid "OAuth2 client secret, for mute and deafen control"
+msgstr "Sekret klienta OAuth2, do sterowania wyciszeniem"
+
+msgid "Offline"
+msgstr "Offline"
+
+msgid "Placeholders:"
+msgstr "Symbole zastępcze:"
+
+msgid "Port"
+msgstr "Port"
+
+msgid "Preview"
+msgstr "Podgląd"
+
+msgid "Refresh ports"
+msgstr "Odśwież porty"
+
+msgid "Response"
+msgstr "Reakcja"
+
+msgid "Save"
+msgstr "Zapisz"
+
+msgid "Save splash settings"
+msgstr "Zapisz ustawienia ekranu startowego"
+
+msgid "Screen response"
+msgstr "Reakcja ekranu"
+
+msgid "Screen response when off"
+msgstr "Reakcja ekranu po wyłączeniu"
+
+msgid "Screen response when on"
+msgstr "Reakcja ekranu po włączeniu"
+
+msgid "Seconds shown as"
+msgstr "Sekundy jako"
+
+msgid "Settings"
+msgstr "Ustawienia"
+
+msgid "Show on profile"
+msgstr "Pokaż na profilu"
+
+msgid "Shows MUTED, DEAFENED or UNMUTED (or the changed setting) once Discord confirms the change."
+msgstr "Pokazuje stan wyciszenia (lub zmienione ustawienie), gdy Discord potwierdzi zmianę."
+
+msgid "Shows the current system volume bar."
+msgstr "Pokazuje pasek bieżącej głośności systemu."
+
+msgid "Shows the currently playing media."
+msgstr "Pokazuje aktualnie odtwarzane multimedia."
+
+msgid "Shows the new Discord volume once Discord confirms the change."
+msgstr "Pokazuje nową głośność Discorda, gdy Discord potwierdzi zmianę."
+
+msgid "Shows your Discord mute and deafen state once Discord confirms the change."
+msgstr "Pokazuje stan wyciszenia w Discordzie, gdy Discord potwierdzi zmianę."
+
+msgid "Shows your current Discord mute and deafen state."
+msgstr "Pokazuje bieżący stan wyciszenia w Discordzie."
+
+msgid "Shows your picture for the new state once Discord confirms the change. Use 128 × 32 high-contrast pictures; an empty field shows the default text."
+msgstr "Pokazuje Twój obraz dla nowego stanu, gdy Discord potwierdzi zmianę. Użyj kontrastowych obrazów 128 × 32; puste pole pokazuje domyślny tekst."
+
+msgid "Splash display"
+msgstr "Ekran startowy"
+
+msgid "Start minimized"
+msgstr "Uruchamiaj zminimalizowaną"
+
+msgid "Startup and connection"
+msgstr "Uruchamianie i połączenie"
+
+msgid "Static image"
+msgstr "Obraz statyczny"
+
+msgid "Template"
+msgstr "Szablon"
+
+msgid "Test"
+msgstr "Testuj"
+
+msgid "The app window and the keypad screen use this language. The date format is used on every splash screen."
+msgstr "Ten język jest używany w oknie aplikacji i na ekranie klawiatury. Format daty jest używany na każdym ekranie startowym."
+
+msgid "Toggles"
+msgstr "Przełączniki"
+
+msgid "Turn left"
+msgstr "Obrót w lewo"
+
+msgid "Turn right"
+msgstr "Obrót w prawo"
+
+msgid "Update (s)"
+msgstr "Odświeżanie (s)"
+
+msgid "Volume"
+msgstr "Głośność"
+
+msgid "Volume action"
+msgstr "Akcja głośności"
+
+msgid "What the OLED shows while the keypad is idle."
+msgstr "Co pokazuje OLED, gdy klawiatura jest bezczynna."

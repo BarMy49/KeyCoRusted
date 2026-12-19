@@ -113,7 +113,8 @@ An action kind of `disabled` can still carry display feedback; it means no keybo
 
 - **Connect on start** controls startup connection and automatic reconnection after failures. A remembered port is saved when this setting is enabled.
 - **Start minimized**, or `--minimized`, hides the app to its tray icon when tray creation succeeds. If the tray is unavailable, the window is shown instead.
-- **Keypad language and date** sets the language (English or Polski) and date format used on the keypad screen: every splash mode, and the volume, media and Discord status text. **Windows setting** follows the Windows display language and short date format, and the picker shows what that is today. They are saved as `screen_language` and `date_format` in `settings.json`. To add a language, extend the tables in `src/i18n.rs`.
+- **Language and date** sets the language (English or Polski) of the app window and the keypad screen, and the date format used on the keypad: every splash mode, and the volume, media and Discord status text. **Windows setting** follows the Windows display language and short date format, and the picker shows what that is today. They are saved as `screen_language` and `date_format` in `settings.json`. The activity log stays in English.
+- To add a language, follow the steps at the top of `src/i18n.rs`: the keypad words and Rust-side window text are tables there, and the window's own text is translated in `translations/<code>/LC_MESSAGES/keycorusted.po` (a test lists any window text the Polish file is missing).
 - Closing the window normally hides it while the engine continues running. Use tray **Show** to reopen it and **Quit** to stop actions, disconnect, and exit. Without a tray, closing the window exits.
 - These settings do not install Windows logon autostart. Launch the executable yourself or manage startup separately.
 
