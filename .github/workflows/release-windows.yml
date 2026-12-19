@@ -37,6 +37,7 @@ jobs:
           $name = "keycorusted-$version-windows-x64.exe"
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/keycorusted.exe "dist/$name"
+          Copy-Item README.md dist/README.md
           $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash
           "$hash  $name" | Out-File -Encoding ascii "dist/$name.sha256"
           Write-Host "SHA256: $hash"
