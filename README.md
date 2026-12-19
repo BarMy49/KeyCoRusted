@@ -276,6 +276,8 @@ Discord puts voice settings changed by an app back as they were when the app dis
 
 **Showing the result.** A `discord` action's default display response is `discord_status`. After Discord confirms the change, the OLED shows `MUTED`, `DEAFENED` or `UNMUTED` (or the setting a non-mute action changed) and then returns to the splash after the idle timeout. While a mute or deafen key uses this display, a mute or deafen you change in Discord itself is shown the same way.
 
+**Custom pictures.** For mute, deafen and the other on/off Discord actions, the action editor has **Status images**: one picture for the on state (muted, deafened) and one for the off state. When the new state has a picture, the OLED shows it instead of the text. Leave a field empty to keep the text for that state. Use 128 × 32 high-contrast artwork, as for other images.
+
 Rich Presence can share activity information with Discord. Disable it if you do not want that information published. It is separate from Windows media and volume controls, which do not require Discord.
 
 Supported `discord` action values:

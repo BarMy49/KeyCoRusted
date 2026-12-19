@@ -1188,6 +1188,59 @@ export component MainWindow inherits Window {
                                             }
                                         }
 
+                                        if root.action-kind == "discord"
+                                            && root.discord-value != "discord-volume-up"
+                                            && root.discord-value != "discord-volume-down"
+                                            && root.discord-value != "discord-output-up"
+                                            && root.discord-value != "discord-output-down": Field {
+                                            label: "Status images (optional)";
+
+                                            HorizontalLayout {
+                                                spacing: 8px;
+
+                                                LineEdit {
+                                                    text <=> root.toggle-image-on;
+                                                    placeholder-text: root.discord-value == "discord-mute" ? "Image when muted (path)"
+                                                        : root.discord-value == "discord-deafen" ? "Image when deafened (path)"
+                                                        : "Image when on (path)";
+                                                }
+
+                                                VerticalLayout {
+                                                    alignment: center;
+
+                                                    ActionButton {
+                                                        text: "Browse…";
+                                                        clicked => { root.browse-toggle-image-on(); }
+                                                    }
+                                                }
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 8px;
+
+                                                LineEdit {
+                                                    text <=> root.toggle-image-off;
+                                                    placeholder-text: root.discord-value == "discord-mute" ? "Image when unmuted (path)"
+                                                        : root.discord-value == "discord-deafen" ? "Image when undeafened (path)"
+                                                        : "Image when off (path)";
+                                                }
+
+                                                VerticalLayout {
+                                                    alignment: center;
+
+                                                    ActionButton {
+                                                        text: "Browse…";
+                                                        clicked => { root.browse-toggle-image-off(); }
+                                                    }
+                                                }
+                                            }
+
+                                            Caption {
+                                                text: "Shown instead of the status text once Discord confirms the change. Use 128 × 32 high-contrast pictures.";
+                                                font-size: Theme.font-sm;
+                                            }
+                                        }
+
                                         if root.action-kind == "toggle": VerticalLayout {
                                             spacing: 16px;
 

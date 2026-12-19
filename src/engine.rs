@@ -107,6 +107,14 @@ struct PendingKeyOneTap {
     dispatch_at: Option<Instant>,
 }
 
+/// What to show once Discord confirms a Discord action's change.
+struct DiscordStatusRequest {
+    value: String,
+    image_on: String,
+    image_off: String,
+    deadline: Instant,
+}
+
 struct QueuedAction {
     event_id: Option<String>,
     action: Action,
@@ -216,7 +224,7 @@ struct EngineActor {
     next_splash: Option<Instant>,
     /// A Discord action that asked to show its result, and until when to wait for Discord's
     /// confirmation.
-    discord_status_request: Option<(String, Instant)>,
+    discord_status_request: Option<DiscordStatusRequest>,
     /// Mute and deafen as last confirmed by Discord.
     discord_voice_state: Option<(bool, bool)>,
     discord: Option<DiscordSession>,
@@ -1155,7 +1163,12 @@ impl EngineActor {
         };
         if display == DISPLAY_DISCORD {
             // Shown once Discord confirms the change, so the OLED never shows a guess.
-            self.discord_status_request = Some((value, Instant::now() + Duration::from_secs(5)));
+            self.discord_status_request = Some(DiscordStatusRequest {
+                value,
+                image_on: action.image_on.clone(),
+                image_off: action.image_off.clone(),
+                deadline: Instant::now() + Duration::from_secs(5),
+            });
         } else {
             self.apply_display(display, &action.display_value);
         }
@@ -1542,16 +1555,18 @@ impl EngineActor {
             self.log(format!("Discord IPC: {error}"));
         }
         for update in updates {
-            self.show_discord_status(&update.settings);
-            self.sync_discord_toggle_states(&update.settings);
+            let shown = self.show_discord_status(&update.settings);
+            self.sync_discord_toggle_states(&update.settings, !shown);
             self.update_presence_activity();
         }
     }
 
     /// Shows the voice state on the OLED after a confirmed change: the result of a Discord
     /// action with the "discord_status" display, or a mute/deafen change made in Discord itself
-    /// while a mute or deafen key uses that display.
-    fn show_discord_status(&mut self, settings: &Value) {
+    /// while a mute or deafen key uses that display. The action's own picture for the new
+    /// state (Image when on/off) is shown instead of the text when one is set. Returns whether
+    /// anything was shown.
+    fn show_discord_status(&mut self, settings: &Value) -> bool {
         let previous = self.discord_voice_state;
         let current = discord_voice_state(settings);
         if current.is_some() {
@@ -1560,34 +1575,70 @@ impl EngineActor {
         let request = self
             .discord_status_request
             .take()
-            .filter(|(_, deadline)| Instant::now() <= *deadline);
-        let value = match request {
-            Some((value, _)) => value,
+            .filter(|request| Instant::now() <= request.deadline);
+        let (value, images) = match request {
+            Some(request) => (request.value, Some((request.image_on, request.image_off))),
             None if previous.is_some()
                 && current.is_some()
                 && previous != current
                 && self.discord_status_mapped() =>
             {
-                "discord-mute".to_owned()
+                let deaf_changed = previous.map(|state| state.1) != current.map(|state| state.1);
+                let value = if deaf_changed {
+                    "discord-deafen"
+                } else {
+                    "discord-mute"
+                };
+                (value.to_owned(), self.mapped_discord_images(value))
             }
-            None => return,
+            None => return false,
         };
-        if let Some(lines) = discord_status_lines(&value, settings) {
-            self.send_text(lines);
+        if let Some((image_on, image_off)) = images
+            && let Some(state) = discord_toggle_state(&value, settings)
+        {
+            let image = if state { image_on } else { image_off };
+            if !image.trim().is_empty() {
+                self.send_image(&image);
+                return true;
+            }
         }
+        match discord_status_lines(&value, settings) {
+            Some(lines) => {
+                self.send_text(lines);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The on/off pictures of the mapped Discord action for `value` that shows its status.
+    fn mapped_discord_images(&self, value: &str) -> Option<(String, String)> {
+        self.store
+            .actions
+            .values()
+            .find(|action| {
+                action.kind == ACTION_DISCORD
+                    && action.value.trim() == value
+                    && Self::shows_discord_status(action)
+            })
+            .map(|action| (action.image_on.clone(), action.image_off.clone()))
+    }
+
+    fn shows_discord_status(action: &Action) -> bool {
+        action.display == DISPLAY_DISCORD
+            || (action.display == DISPLAY_NONE
+                && Action::default_display_for_kind(&action.kind) == DISPLAY_DISCORD)
     }
 
     fn discord_status_mapped(&self) -> bool {
         self.store.actions.values().any(|action| {
             action.kind == ACTION_DISCORD
                 && matches!(action.value.trim(), "discord-mute" | "discord-deafen")
-                && (action.display == DISPLAY_DISCORD
-                    || (action.display == DISPLAY_NONE
-                        && Action::default_display_for_kind(&action.kind) == DISPLAY_DISCORD))
+                && Self::shows_discord_status(action)
         })
     }
 
-    fn sync_discord_toggle_states(&mut self, settings: &Value) {
+    fn sync_discord_toggle_states(&mut self, settings: &Value, show_images: bool) {
         let mut changed = false;
         let mut image = None;
         let ids = self.store.actions.keys().cloned().collect::<Vec<_>>();
@@ -1638,7 +1689,7 @@ impl EngineActor {
             self.emit_actions();
             self.update_presence_activity();
         }
-        if let Some(image) = image {
+        if show_images && let Some(image) = image {
             self.send_image(&image);
         }
     }
@@ -1799,6 +1850,45 @@ mod tests {
         actor.run_event_action_steps(&json!({"type":"encoder", "event":"turn", "delta":-2}), 2);
         assert!(actor.store.get("encoder:cw").state);
         assert!(!actor.store.get("encoder:ccw").state);
+        drop(actor);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn discord_status_prefers_the_actions_picture_for_the_confirmed_state() {
+        let (mut actor, events, directory) = actor_fixture();
+        let picture = directory.join("deafened-missing.png");
+        actor.discord_voice_state = Some((false, false));
+        actor.discord_status_request = Some(DiscordStatusRequest {
+            value: "discord-deafen".into(),
+            image_on: picture.display().to_string(),
+            image_off: String::new(),
+            deadline: Instant::now() + Duration::from_secs(5),
+        });
+        assert!(actor.show_discord_status(&json!({"mute":true, "deaf":true})));
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            UiEvent::Log(text) if text.contains("Failed to load display image")
+        )));
+        assert_eq!(actor.discord_voice_state, Some((true, true)));
+
+        // A change made in Discord itself shows nothing unless a mute/deafen key shows status.
+        assert!(!actor.show_discord_status(&json!({"mute":false, "deaf":false})));
+        actor.store.actions.insert(
+            "key:12:up".into(),
+            Action {
+                kind: ACTION_DISCORD.into(),
+                value: "discord-deafen".into(),
+                display: DISPLAY_DISCORD.into(),
+                image_off: picture.display().to_string(),
+                ..Action::default()
+            },
+        );
+        assert!(actor.show_discord_status(&json!({"mute":true, "deaf":true})));
+        assert_eq!(
+            actor.mapped_discord_images("discord-deafen").unwrap().1,
+            picture.display().to_string()
+        );
         drop(actor);
         fs::remove_dir_all(directory).unwrap();
     }
