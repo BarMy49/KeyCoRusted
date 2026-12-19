@@ -2,7 +2,12 @@
 
 A Windows desktop app for configuring and using a Raspberry Pi Pico macropad with 12 keys, a rotary encoder with push button, and a 128 × 32 OLED display. The window is called **Pico Keypad**; the executable is `keycorusted.exe`.
 
-The Rust desktop app uses Slint for its interface and newline-delimited JSON over USB serial at 115200 baud. It receives physical input events, runs Windows actions, and updates the Pico display. It does **not** upload desktop configuration files or flash firmware.
+The project has two parts that work together:
+
+- **Desktop app** (Rust + Slint): receives physical input events, runs Windows actions, and updates the Pico display, talking newline-delimited JSON over USB serial at 115200 baud.
+- **Pico firmware** (MicroPython, in [firmware/](firmware)): scans the 3 × 4 key matrix and the encoder, drives the SSD1306 OLED, speaks the serial protocol, draws the boot screen, and includes built-in games (Cube Escape and Horse Run) reached by holding Key 1.
+
+Desktop configuration files stay on the PC; the app sends the Pico individual commands and does not flash firmware itself.
 
 ## Contents
 
@@ -10,6 +15,7 @@ The Rust desktop app uses Slint for its interface and newline-delimited JSON ove
 - [Requirements](#requirements)
 - [Build and run](#build-and-run)
 - [Connect your Pico](#connect-your-pico)
+- [Firmware](#firmware)
 - [Everyday use](#everyday-use)
 - [Action reference](#action-reference)
 - [Display and splash](#display-and-splash)
@@ -20,16 +26,21 @@ The Rust desktop app uses Slint for its interface and newline-delimited JSON ove
 - [Architecture and source guide](#architecture-and-source-guide)
 - [Serial protocol](#serial-protocol)
 - [Development and verification](#development-and-verification)
-- [Known limitations](#known-limitations)
+- [License](#license)
 
 ## Features
 
+- MicroPython Pico firmware: key matrix and encoder scanning, OLED text/image/clear commands, a boot screen, health pings, and a built-in games mode (hold Key 1).
 - Separate mappings for key press/release, encoder clockwise/counter-clockwise, and encoder button press/release: 28 event slots in total.
-- Hotkeys, multi-step macros, volume/media controls, persistent toggles, and optional Discord voice actions.
-- Per-action OLED text, images, volume bars, and current-media information.
-- Static, clock, text-clock, and custom-template idle splash screens.
-- Device preview, firmware information, assigned-action list, and Activity Log.
-- Remembered serial port, optional connect/reconnect and minimized startup, and a system tray icon.
+- **Keys and macro** actions built in a step editor: a chain of numbered steps (press keys, type text, wait, show on screen, clear screen) added from a list, with no script typing needed. Older hotkey mappings open as one-step macros.
+- Volume/media controls, persistent toggles with their own screen response for each state, and Discord voice actions.
+- Discord mute, deafen and other voice settings through an OAuth2 sign-in, with the confirmed state shown on the OLED as text or your own on/off pictures.
+- Per-action OLED text, images, volume bars, current-media information and Discord status. Volume, media and Discord actions have a fixed screen response.
+- Static, large clock, date and time (with seconds as a line, dots or both, and an optional blinking colon), text-clock, and custom-template idle splash screens, drawn for the 0.91" 128 × 32 OLED.
+- The app window and the keypad screen in English or Polish, and a chosen date format. Both follow the Windows settings by default, and more languages are easy to add.
+- A resizable window whose device panel and action list scale with its size.
+- Device preview, assigned-action list, and Activity Log.
+- Remembered serial port, optional connect/reconnect and minimized startup, and a system tray icon. File pickers run off the UI thread, so a slow picker cannot hang the window.
 - Ordered action execution, interruptible waits, bounded queues, atomic configuration writes, and recovery after serial errors.
 
 ## Requirements
@@ -37,13 +48,13 @@ The Rust desktop app uses Slint for its interface and newline-delimited JSON ove
 ### To use the app
 
 - Windows; other operating systems are not supported by this project.
-- A Pico running the existing compatible firmware: device `pico-keypad`, protocol version `1`.
+- A Pico running this project's firmware from [firmware/](firmware) (device `pico-keypad`, protocol version `1`). Copy the files to the Pico with a MicroPython tool such as Thonny or `mpremote`.
 - A USB **data** cable and an available serial COM port. `COM3` is an example, not a required port number.
 - A writable configuration directory. Avoid putting a portable installation in a protected directory unless you use `--data-dir`.
 - Standard Windows Consolas or Courier New font files for desktop-rendered OLED previews and splash screens.
 - The Discord desktop client and a Discord application client ID only if you use Discord integration. Voice RPC has additional access restrictions.
 
-The existing hardware reference uses a 3 × 4 matrix and an SSD1306 128 × 32 display. Its GPIO assignments are defined in [firmware/config.py](firmware/config.py): matrix rows 18/17/16, columns 22/21/20/19, encoder 26/27/28, and OLED SDA/SCL 2/3. These describe the existing device, not a request to change its firmware or wiring.
+The hardware is a 3 × 4 key matrix, a rotary encoder with push button, and an SSD1306 128 × 32 display. GPIO assignments live in [firmware/config.py](firmware/config.py): matrix rows 18/17/16, columns 22/21/20/19, encoder 26/27/28, and OLED SDA/SCL 2/3. Change them there if your wiring differs.
 
 ### To build from source
 
@@ -91,17 +102,46 @@ When no port is selected or remembered, automatic detection chooses a single una
 
 ### Firmware information versus connection health
 
-Firmware emits `hello` with hardware metadata only at device startup. Opening the desktop later does not request or recreate that message. A working late connection may therefore show **Waiting for firmware metadata** while still receiving events and pong responses. This alone is not a connection failure.
+Firmware emits `hello` with hardware metadata only at device startup, so the app has no device details page. A connection opened later still receives events and pong responses without that message.
 
-The desktop sends only commands implemented by the existing firmware. Do not reset or reflash a functioning device just to fill in the metadata panel.
+The desktop sends only commands the firmware implements. A new device feature needs both sides: the firmware command and the desktop code that uses it.
+
+## Firmware
+
+The Pico runs the MicroPython firmware in [firmware/](firmware). Copy every file and the `secret/` folder to the Pico's root (for example with Thonny or `mpremote`). `main.py` starts on power-up.
+
+**Inputs**
+- Scans the 3 × 4 key matrix with 30 ms debounce and sends `key` events with `down`/`up` for keys 1–12.
+- Reads the rotary encoder by quadrature state and sends `cw`/`ccw` steps once per detent. `ENCODER_DETENT_STATES` and `ENCODER_REVERSE` in `config.py` adapt it to encoders that count twice per click or turn the wrong way. The push button sends `button_down`/`button_up`.
+
+**Display**
+- Drives the 0.91" SSD1306 128 × 32 OLED over I²C at 400 kHz. It retries writes, recovers a stuck bus by clocking it free, and re-initializes the display every 3 seconds while it is missing.
+- Updates only the part of the screen that changed, which keeps frequent splash refreshes light on the bus.
+- Draws a **PICO KEYPAD / USB READY** boot screen at start-up and again when the desktop disconnects.
+- Handles three display modes from the desktop: `text` (up to four 16-character lines, wrapped), `image` (a full 512-byte frame, base64-encoded) and `clear`. Each command is answered with an `ack` or an `error`.
+
+**Connection**
+- Sends a `hello` with the device name, protocol version, display state and pin layout at start-up.
+- Answers `ping` with `pong`, so the desktop can tell a live device from a merely open port.
+- Reports unknown commands and display failures as `error` messages instead of stopping.
+
+**Built-in games**
+Holding **Key 1 for 700 ms** switches the Pico into games mode, sends `mode: secret`, and pauses desktop actions; holding Key 1 again returns to normal mode and the boot screen. In the menu, tap Key 1 to pick a game and press Key 2 to start it.
+- **Horse Run**: jump over trees (hold for a higher jump) and stay low under birds. It speeds up as the score rises and keeps a high score for the session.
+- **Cube Escape**: flip the cube between the top and bottom of the screen to dodge oncoming blocks, with the same rising speed and session high score.
+
+**Configuration**
+[firmware/config.py](firmware/config.py) holds the pins, I²C speed and retries, debounce and loop timing, encoder settings, and the games-mode hold time and keys.
 
 ## Everyday use
 
 ### Assign an action
 
 1. Click a key or encoder control in the device preview, or select its event in the action editor. Press and release are separate mappings.
-2. Choose an action kind and enter its settings.
-3. Optionally select display feedback and enter text or an image path.
+2. Choose a response and enter its settings. For **Keys and macro**, build the steps in the **Add a step** box: choose the step type, fill it in (for keys, pick each key and click **Add key**), and click **Add step**. Use the arrows on a step to reorder it and ✕ to remove it.
+3. Optionally select display feedback and enter text or an image path. Volume, media and Discord actions show their own status instead, and toggles have a screen response for each state.
+
+The window can be resized and maximized (minimum 960 × 560). The keys and OLED preview grow with the window height, and the assigned-action list widens with it.
 4. Click **Save** and check the Activity Log for the completed save result. **Clear** removes the selected event's assignment after a successful write.
 5. Use the physical control to verify the saved mapping. The assigned-action list lets you select existing mappings for editing.
 
@@ -113,6 +153,8 @@ An action kind of `disabled` can still carry display feedback; it means no keybo
 
 - **Connect on start** controls startup connection and automatic reconnection after failures. A remembered port is saved when this setting is enabled.
 - **Start minimized**, or `--minimized`, hides the app to its tray icon when tray creation succeeds. If the tray is unavailable, the window is shown instead.
+- **Language and date** sets the language (English or Polski) of the app window and the keypad screen, and the date format used on the keypad: every splash mode, and the volume, media and Discord status text. **Windows setting** follows the Windows display language and short date format, and the picker shows what that is today. They are saved as `screen_language` and `date_format` in `settings.json`. The activity log stays in English.
+- To add a language, follow the steps at the top of `src/i18n.rs`: the keypad words and Rust-side window text are tables there, and the window's own text is translated in `translations/<code>/LC_MESSAGES/keycorusted.po` (a test lists any window text the Polish file is missing).
 - Closing the window normally hides it while the engine continues running. Use tray **Show** to reopen it and **Quit** to stop actions, disconnect, and exit. Without a tray, closing the window exits.
 - These settings do not install Windows logon autostart. Launch the executable yourself or manage startup separately.
 
@@ -131,11 +173,11 @@ Hold **Key 1 for approximately 700 ms** to enter the existing built-in game mode
 | Kind | Value or behavior |
 | --- | --- |
 | `disabled` | No keyboard action; optional display feedback still works. |
-| `hotkey` | A key or combination, for example `ctrl+shift+s`. |
-| `macro` | A multiline script using the commands below. |
+| `macro` | **Keys and macro** in the app: a chain of steps. Pick a step type (press keys, type text, wait, show on screen, clear screen), fill it in and press **Add step**; for keys, pick each key from the list and press **Add key**. Steps can be moved up, down or removed. It is saved as a script using the commands below. |
+| `hotkey` | A single key or combination, for example `ctrl+shift+s`. Older mappings keep working and open in the step editor as one **Press keys** step; saving them stores a macro. |
 | `volume` | `volume_up`, `volume_down`, or `volume_mute`. Defaults to volume-bar feedback when no explicit display kind is selected. |
 | `media` | `media_play_pause`, `media_next`, `media_previous`, or `media_stop`. Defaults to current-media feedback. |
-| `toggle` | Alternates saved ON/OFF state and executes the corresponding branch, with optional state images. |
+| `toggle` | Alternates saved ON/OFF state and executes the corresponding branch, then shows the screen response chosen for the new state. |
 | `discord` | A supported Discord voice command; requires a working, permitted RPC session. |
 
 ### Hotkeys and key names
@@ -200,7 +242,7 @@ hotkey: ctrl+shift+m
 display: MODE ON
 ```
 
-An OFF branch could be `display: MODE OFF`. Optional `image_on` and `image_off` paths provide final state feedback. Stored state is a desktop preference, not proof of another application's actual state: changes made outside the macropad can cause ordinary toggles to diverge. A failed branch does not roll back external side effects already performed.
+An OFF branch could be `display: MODE OFF`. Each state has its own screen response (**Screen response when on/off** in the editor, `display_on`/`display_off` with `display_on_value`/`display_off_value` in JSON): any display kind, such as text, an image or the volume bar. A toggle has no separate display response. Older files with `image_on` and `image_off` keep working: those pictures are used when no per-state response is set. Stored state is a desktop preference, not proof of another application's actual state: changes made outside the macropad can cause ordinary toggles to diverge. A failed branch does not roll back external side effects already performed.
 
 ## Display and splash
 
@@ -213,6 +255,7 @@ An OFF branch could be `display: MODE OFF`. Optional `image_on` and `image_off` 
 | `image` | Converts the selected desktop image into the Pico's monochrome 128 × 32 buffer. |
 | `volume_bar` | Reads current Windows master volume/mute status and renders a bar. |
 | `media_info` | Reads Windows media-session title/artist/playback status; availability depends on the media app. |
+| `discord_status` | Shows the Discord mute/deafen state (or the changed voice setting) once Discord confirms it. Needs the Discord sign-in. |
 
 Text accepts real newlines, literal `\n`, or `|` separators when there are no real newlines. Action text supports `{volume}` and `{mute}` substitutions; unavailable volume becomes `?`. These are not splash-template placeholders.
 
@@ -225,7 +268,8 @@ OLED preview shows the desktop's intended content. Firmware acknowledgements and
 | Mode | Content |
 | --- | --- |
 | `static` | Previously converted image stored in `splash.bin`. |
-| `clock` | Dedicated graphical clock/date rendering. |
+| `clock` | Large `HH:MM` across the whole 0.91" screen, with a bar along the bottom that fills over each minute. Use `date_time`, `text` or `custom` to show the date. |
+| `date_time` | Big `HH:MM`, the seconds in a lit badge on the right, a line under the time that fills over each minute, and a date strip such as `SAT 19.12.2026` with two dots that close in on it as the minute passes. **Seconds shown as** picks the line, the dots or both; **Blinking colon** makes the colon blink each second. |
 | `text` | Built-in time/date text rendered with configurable font and spacing. |
 | `custom` | User template rendered with configurable font and spacing. |
 
@@ -233,15 +277,17 @@ Choose a mode, set idle timeout and refresh interval in seconds, then click **Sa
 
 Intervals and idle timeouts are clamped to 0.2–86,400 seconds. Text/custom modes allow 8–24 px fonts, 0–8 px line spacing, and `left` or `center` alignment; larger text may leave room for fewer lines. Dynamic modes refresh after idle activation; static mode does not need repeated updates. Device input and action display updates affect the idle timer.
 
-Custom template placeholders use the computer's local time:
+Custom template placeholders use the computer's local time, in the keypad language and date format from Settings:
 
 | Placeholder | Format/example |
 | --- | --- |
 | `{time}` | `14:30:05` |
 | `{time_short}` | `14:30` |
 | `{date}` | `22.10.2026` |
-| `{date_short}` | `22/10` |
-| `{weekday}` | Weekday name, such as `Thursday` |
+| `{date_short}` | The date without its year, such as `22.10` |
+| `{weekday}` | Weekday name, such as `Thursday` or `Czwartek` |
+| `{weekday_short}` | Short weekday name, such as `Thu` or `Czw` |
+| `{month}` | Short month name, such as `Oct` or `Paź` |
 
 Example template:
 
@@ -258,6 +304,25 @@ Use `|`, real newlines, or literal `\n` for separate lines. Templates retain unk
 3. Select whether volume, media, and toggle information may appear in your presence.
 4. Press Enter in the client-ID field or click **Apply settings**. Check Activity Log for IPC or RPC errors.
 
+### Mute, deafen and other voice actions
+
+Discord only lets an app read or change voice settings after you sign it in with OAuth2:
+
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), open your application and go to **OAuth2**.
+2. Under **Redirects**, add `http://localhost` and save. Discord refuses the sign-in when the app has no redirect, even though none is visited.
+3. Copy the **Client Secret**. Paste it into **Client secret** under Settings and click **Apply settings**.
+4. Discord shows an authorization prompt. Click **Authorize**. You have two minutes.
+
+The Activity Log says `Discord sign-in complete` once it works. The app saves the sign-in in `discord_token.json` next to `settings.json` and renews it on its own, so you only authorize once. Discord grants these voice scopes to the application's owner and to team members or app testers you add in the portal; other accounts are refused.
+
+Keep the client secret and `discord_token.json` private: they are stored as plain text in the data directory.
+
+Discord puts voice settings changed by an app back as they were when the app disconnects, for example when you quit KeyCoRusted.
+
+**Showing the result.** A `discord` action's default display response is `discord_status`. After Discord confirms the change, the OLED shows `MUTED`, `DEAFENED` or `UNMUTED` (or the setting a non-mute action changed) and then returns to the splash after the idle timeout. While a mute or deafen key uses this display, a mute or deafen you change in Discord itself is shown the same way.
+
+**Custom pictures.** For mute, deafen and the other on/off Discord actions, set **Screen response** to **Custom images**: one picture for the on state (muted, deafened) and one for the off state. When the new state has a picture, the OLED shows it instead of the text. Leave a field empty to keep the text for that state. Use 128 × 32 high-contrast artwork, as for other images.
+
 Rich Presence can share activity information with Discord. Disable it if you do not want that information published. It is separate from Windows media and volume controls, which do not require Discord.
 
 Supported `discord` action values:
@@ -271,7 +336,7 @@ Supported `discord` action values:
 | `discord-volume-up`, `discord-volume-down` | Adjust Discord input volume in steps of 5, bounded to 0–100. |
 | `discord-output-up`, `discord-output-down` | Adjust Discord output volume in steps of 5, bounded to 0–200. |
 
-**A client ID alone does not guarantee permission to read or change voice settings.** Stock Discord may reject these RPC requests without suitable authorization/access. This app does not implement an OAuth provisioning flow. Voice actions require known voice settings, report rejected requests, and update their toggle state from confirmed responses rather than assuming success. A working Rich Presence connection does not prove that voice RPC is authorized.
+Voice actions need the sign-in above. They require known voice settings, report rejected requests, and update their toggle state from confirmed responses rather than assuming success. A working Rich Presence connection does not prove that voice RPC is authorized.
 
 ## Command-line options
 
@@ -300,7 +365,8 @@ Without `--data-dir`, the app checks its executable location against the origina
 
 | File | Purpose |
 | --- | --- |
-| `settings.json` | Startup/connection preferences and Discord presence settings. |
+| `settings.json` | Startup/connection preferences and Discord presence settings, including the client secret. |
+| `discord_token.json` | Saved Discord sign-in for voice actions. Delete it to force a new authorization. |
 | `actions.json` | Versioned event-to-action mappings and persistent toggle state. |
 | `splash_config.json` | Idle mode, timing, template, and text rendering settings. |
 | `splash.bin` | Exactly 512 bytes of converted monochrome display data, not a PNG or JSON file. |
@@ -322,10 +388,13 @@ The following examples contain generic values, not personal configuration. Edit 
   "presence": {
     "enabled": false,
     "client_id": "",
+    "client_secret": "",
     "show_volume": true,
     "show_media": true,
     "show_toggles": true
-  }
+  },
+  "screen_language": "system",
+  "date_format": "system"
 }
 ```
 
@@ -392,7 +461,9 @@ Event IDs are `key:1:down` through `key:12:down`, their `:up` counterparts, `enc
   "template": "{time_short} | {date} | {weekday}",
   "font_size": 8,
   "alignment": "center",
-  "line_spacing": 0
+  "line_spacing": 0,
+  "seconds_style": "both",
+  "blink_colon": false
 }
 ```
 
@@ -429,7 +500,7 @@ Successful writes use a synchronized temporary file and atomic replacement. Fail
 | Image missing after moving the app | Restore referenced files and correct absolute paths or working-directory-dependent relative paths. Splash uses its stored binary, while action images are loaded by path. |
 | Text/splash rendering fails | Check the log for missing supported Windows fonts or invalid images. Use high-contrast 128 × 32 artwork and valid decoding limits. |
 | Media says no session/unavailable | Start playback in an app that exposes Windows media-session information. No active session is different from an actual access/service failure. |
-| Discord presence works but voice actions fail | Voice RPC access is separate from presence. Check RPC authorization and logged errors; a client ID alone may be insufficient. |
+| Discord presence works but voice actions fail | Add the client secret and authorize the app in Discord. `invalid_client` means a wrong secret; a refused authorization means the account is not the app's owner, a team member or an app tester. A message about `redirect_uri` means `http://localhost` is missing from the portal's OAuth2 Redirects. |
 | Save fails or settings revert | Check profile permissions, original JSON validity, free disk space, and the completed save result. The app restores confirmed state after a failed settings write. |
 | Another-instance/profile-lock error | Quit the existing instance. A stale lock filename itself does not hold the OS lock; do not delete files from an active profile as a workaround. |
 | Window closes but process remains | Expected tray operation. Use Show to reopen it or Quit to exit. For unexpected minimized startup, quit, back up settings, and set `start_minimized` to `false`. |
@@ -442,7 +513,7 @@ When reporting a problem, include the app/build version or revision, Windows ver
 flowchart LR
     UI[Slint UI and native tray] -->|commands| Engine[Device engine]
     Engine -->|bounded notifications| UI
-    Engine <-->|JSON lines over serial| Pico[Existing Pico firmware]
+    Engine <-->|JSON lines over serial| Pico[Pico firmware]
     Engine -->|FIFO work| Worker[Cancellable action worker]
     Worker -->|keyboard input| Windows[Windows applications]
     Worker -->|display/completion results| Engine
@@ -464,16 +535,19 @@ The engine exclusively owns the serial transport and device/game state. UI prope
 | [src/actions.rs](src/actions.rs), [src/execution.rs](src/execution.rs) | Action model/parser, hotkeys, keyboard cleanup, cancellation, and worker ownership. |
 | [src/events.rs](src/events.rs) | Bounded UI queue, state compaction, and notification consumption. |
 | [src/store.rs](src/store.rs), [src/storage.rs](src/storage.rs) | Configuration paths, action migration, atomic writes, rollback, and directory locks. |
-| [src/splash.rs](src/splash.rs), [src/system.rs](src/system.rs) | Templates/images/fonts and Windows audio/media queries. |
-| [src/discord.rs](src/discord.rs) | Discord IPC framing, handshake, pending requests, errors, and confirmed state. |
-| [src/engine_tests.rs](src/engine_tests.rs), [tests/firmware_contract.py](tests/firmware_contract.py) | Fault injection, optional soaks, and compatibility tests against unchanged firmware definitions. |
-| [firmware/](firmware) | Immutable protocol/hardware reference for desktop work. |
+| [src/splash.rs](src/splash.rs), [src/system.rs](src/system.rs) | Templates/images/fonts, clock and date-time splash drawing, and Windows audio/media queries. |
+| [src/i18n.rs](src/i18n.rs), [translations/](translations) | Languages: keypad screen words, Rust-side window text, Windows language and date-format lookup, and the window's `.po` translations. |
+| [src/discord.rs](src/discord.rs) | Discord IPC framing, handshake, OAuth2 sign-in and token renewal, pending requests, errors, and confirmed voice state. |
+| [src/engine_tests.rs](src/engine_tests.rs), [tests/firmware_contract.py](tests/firmware_contract.py) | Fault injection, optional soaks, and tests that the desktop and firmware agree on the protocol. |
+| [firmware/main.py](firmware/main.py), [firmware/protocol.py](firmware/protocol.py) | Firmware main loop, Key 1 hold for game mode, and the serial protocol. |
+| [firmware/inputs.py](firmware/inputs.py), [firmware/display_control.py](firmware/display_control.py), [firmware/ssd1306.py](firmware/ssd1306.py), [firmware/config.py](firmware/config.py) | Key matrix and encoder scanning, display commands and boot screen, OLED driver, and pin configuration. |
+| [firmware/secret/](firmware/secret) | Built-in games mode: Cube Escape and Horse Run. |
 
 Important bounds include one action worker, 256 queued jobs, one active status query plus its newest pending request, 1,024 UI notifications, 4,096 bytes per serial line, one outstanding display update plus its newest replacement, and 64 pending Discord requests. UI backlog compaction is reported. These are reliability controls, not a guarantee against every OS, device, or external-service failure.
 
 ## Serial protocol
 
-The existing firmware is the compatibility contract. Desktop files such as `actions.json` remain on the PC; the Pico receives only individual supported commands. Do not add a desktop expectation for a command absent from that firmware.
+The firmware and the desktop share this protocol, and [tests/firmware_contract.py](tests/firmware_contract.py) checks that they agree. Desktop files such as `actions.json` remain on the PC; the Pico receives only individual supported commands. When adding a command, add it to the firmware and the desktop together.
 
 ### Transport and health
 
@@ -543,7 +617,7 @@ python -B tests/firmware_contract.py
 cargo build --release --locked
 ```
 
-The Rust suite uses fake keyboard/serial components and a Slint testing backend. The Python tests execute selected definitions from unchanged firmware with fake hardware; they do not import the startup loop, modify firmware, write bytecode, or require a Pico.
+The Rust suite uses fake keyboard/serial components and a Slint testing backend. The Python tests execute selected firmware definitions with fake hardware; they do not import the startup loop, write bytecode, or require a Pico.
 
 Dependency review, if `cargo-audit` is installed:
 
@@ -551,7 +625,7 @@ Dependency review, if `cargo-audit` is installed:
 cargo audit
 ```
 
-Keep `Cargo.lock` and use `--locked` for repeatable builds. Slint, slint-build, and the exact Slint testing-backend version must be updated together. Add focused regressions for protocol, scheduling, and persistence changes; keep hardware tests opt-in. Do not change firmware to make a desktop assumption pass.
+Keep `Cargo.lock` and use `--locked` for repeatable builds. Slint, slint-build, and the exact Slint testing-backend version must be updated together. Add focused regressions for protocol, scheduling, and persistence changes; keep hardware tests opt-in. When the protocol changes, update the firmware, the desktop and the contract tests in the same change.
 
 ### Optional checks — run deliberately
 
@@ -595,25 +669,10 @@ Remove-Item Env:KEYCORUSTED_LIVE_PORT
 
 This requires an available Windows desktop, opens/hides an isolated test window, and checks ten connect/display/hide/show/disconnect cycles using display-only actions. It is not visual inspection of every widget or a test of arbitrary keyboard injection. Do not run live checks simultaneously or while another app holds the same COM port.
 
-### Recorded verification
+## License
 
-The reliability work on **2026-10-22** recorded:
+KeyCoRusted, both the desktop app and the firmware, is licensed under the [Apache License 2.0](LICENSE). You may use it, change it and share your own versions, including commercially, as long as you:
 
-- 60 regular Rust tests passing in both debug and release, with four opt-in tests excluded from the regular run; six firmware contract tests passing.
-- Formatting, strict Clippy, release build, native audio/media reads, and debug/release desktop lifecycle checks passing.
-- A completed one-hour COM3 run with **3,544 display acknowledgements**, no serial/firmware/ACK errors, and a responsive Pico at completion.
-- A user-stopped simulation whose last progress record was **109 minutes and 4,159,776 jobs**, without a reported failure. This was **not** a completed two-hour pass and is no longer running.
-- A dependency audit with no known vulnerabilities after selecting Tokio 1.54.1 for RUSTSEC-2026-0384. Informational maintenance/unsoundness notices remained for upstream dependencies; re-run the audit rather than treating this dated result as permanent.
-
-Local soak logs/resource samples, when retained, are under ignored `target/audit-*-verified*` build output and are not required runtime files or guaranteed repository artifacts. The soak process's memory samples do not describe full-GUI memory usage.
-
-## Known limitations
-
-- Firmware is a fixed reference here. Its boot-only metadata and command suspension during games are handled constraints, not capabilities the desktop can invent.
-- Physical key/encoder coverage, cable unplug/replug, device resets, Windows sleep/resume, and actual keyboard injection into target applications still require deliberate interactive verification. A successful protocol soak does not certify those scenarios.
-- Programmatic Slint/native lifecycle tests do not replace full visual/tray interaction testing. Automated visual inspection was unavailable in the recorded environment.
-- Media-session availability and Discord voice permissions depend on external applications/services. Optional failures must be diagnosed through the Activity Log.
-- A writable profile is required, and configuration/image paths must be preserved when relocating the app. There is no automatic cloud sync or filesystem live reload.
-- The repository does not currently provide a license file. Do not infer redistribution or third-party asset permissions from this README.
-
-Reliability tests provide evidence for specific behavior, not a promise that every Windows, USB, hardware, or external-service condition is flawless.
+- keep the [LICENSE](LICENSE) and [NOTICE](NOTICE) files,
+- say that your version is based on KeyCoRusted and link to <https://github.com/BarMy49/KeyCoRusted>, and
+- mark the files you changed.

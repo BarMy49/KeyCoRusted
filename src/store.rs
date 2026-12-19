@@ -33,6 +33,8 @@ fn data_dir_for(executable: Option<&Path>, manifest: &Path) -> PathBuf {
 pub struct PresenceSettings {
     pub enabled: bool,
     pub client_id: String,
+    /// The application's OAuth2 client secret, needed to sign in for mute and deafen control.
+    pub client_secret: String,
     pub show_volume: bool,
     pub show_media: bool,
     pub show_toggles: bool,
@@ -43,6 +45,7 @@ impl Default for PresenceSettings {
         Self {
             enabled: false,
             client_id: String::new(),
+            client_secret: String::new(),
             show_volume: true,
             show_media: true,
             show_toggles: true,
@@ -58,6 +61,10 @@ pub struct AppSettings {
     #[serde(default = "default_connect_on_start")]
     pub connect_on_start: bool,
     pub presence: PresenceSettings,
+    /// Keypad screen language: "system" (follow Windows), "english" or "polish".
+    pub screen_language: String,
+    /// Keypad screen date format: "system" (follow Windows) or a pattern such as dd.MM.yyyy.
+    pub date_format: String,
 }
 
 fn default_connect_on_start() -> bool {
@@ -71,6 +78,8 @@ impl Default for AppSettings {
             port: None,
             connect_on_start: true,
             presence: PresenceSettings::default(),
+            screen_language: "system".into(),
+            date_format: "system".into(),
         }
     }
 }
@@ -257,6 +266,12 @@ fn action_value(action: &Action) -> Value {
         value["action_off"] = json!(action.action_off);
         value["image_on"] = json!(action.image_on);
         value["image_off"] = json!(action.image_off);
+    }
+    if action.kind == ACTION_TOGGLE {
+        value["display_on"] = json!(action.display_on);
+        value["display_on_value"] = json!(action.display_on_value);
+        value["display_off"] = json!(action.display_off);
+        value["display_off_value"] = json!(action.display_off_value);
     }
     value
 }

@@ -14,11 +14,12 @@ use serde_json::{Value, json};
 
 use crate::{
     actions::{
-        ACTION_DISABLED, ACTION_DISCORD, ACTION_TOGGLE, Action, ActionRunner, DISPLAY_IMAGE,
-        DISPLAY_MEDIA, DISPLAY_NONE, DISPLAY_TEXT, DISPLAY_VOLUME, discord_toggle_state,
-        discord_voice_fields_for_steps, display_lines_from_value, event_id_from_message,
+        ACTION_DISABLED, ACTION_DISCORD, ACTION_TOGGLE, Action, ActionRunner, DISPLAY_DISCORD,
+        DISPLAY_IMAGE, DISPLAY_MEDIA, DISPLAY_NONE, DISPLAY_TEXT, DISPLAY_VOLUME,
+        discord_status_lines, discord_toggle_state, discord_voice_fields_for_steps,
+        discord_voice_state, display_lines_from_value, event_id_from_message,
     },
-    discord::DiscordSession,
+    discord::{AuthState, DiscordSession},
     events::UiEventSender,
     execution::{ActionWorker, Work, WorkerEvent},
     protocol::{self, DeviceInfo},
@@ -43,7 +44,6 @@ pub enum UiEvent {
         connected: bool,
         port: Option<String>,
     },
-    DeviceInfo(Option<DeviceInfo>),
     DeviceMode(bool),
     Log(String),
     KeyState {
@@ -80,6 +80,8 @@ pub enum EngineCommand {
     ToggleConnection(Option<String>),
     RefreshPorts,
     SetAutoReconnect(bool),
+    /// Screen language and date format settings, as stored in settings.json.
+    SetLocale(String, String),
     SetAction(String, Action),
     ClearAction(String),
     RunAction(Action),
@@ -104,6 +106,14 @@ struct PendingKeyOneTap {
     down: Option<Value>,
     up: Option<Value>,
     dispatch_at: Option<Instant>,
+}
+
+/// What to show once Discord confirms a Discord action's change.
+struct DiscordStatusRequest {
+    value: String,
+    image_on: String,
+    image_off: String,
+    deadline: Instant,
 }
 
 struct QueuedAction {
@@ -210,9 +220,16 @@ struct EngineActor {
     completed_key_one_taps: VecDeque<PendingKeyOneTap>,
     store: ActionStore,
     splash_config: SplashConfig,
+    /// (language, date format) settings; "system" parts are resolved from Windows when used.
+    locale_settings: (String, String),
     data_dir: PathBuf,
     in_splash_mode: bool,
     next_splash: Option<Instant>,
+    /// A Discord action that asked to show its result, and until when to wait for Discord's
+    /// confirmation.
+    discord_status_request: Option<DiscordStatusRequest>,
+    /// Mute and deafen as last confirmed by Discord.
+    discord_voice_state: Option<(bool, bool)>,
     discord: Option<DiscordSession>,
     presence_settings: PresenceSettings,
     last_status_line: String,
@@ -263,9 +280,12 @@ impl EngineActor {
             completed_key_one_taps: VecDeque::new(),
             store,
             splash_config,
+            locale_settings: ("system".into(), "system".into()),
             data_dir,
             in_splash_mode: false,
             next_splash: None,
+            discord_status_request: None,
+            discord_voice_state: None,
             discord: None,
             presence_settings: app_settings.presence,
             last_status_line: String::new(),
@@ -342,6 +362,12 @@ impl EngineActor {
                 }
             }
             EngineCommand::RefreshPorts => self.refresh_ports(),
+            EngineCommand::SetLocale(language, date_format) => {
+                self.locale_settings = (language, date_format);
+                if self.in_splash_mode {
+                    self.send_splash();
+                }
+            }
             EngineCommand::SetAutoReconnect(enabled) => {
                 self.auto_reconnect = enabled;
                 if !enabled {
@@ -451,7 +477,6 @@ impl EngineActor {
         self.device_info = None;
         self.device_responding = false;
         self.pending_key_one_tap = None;
-        let _ = self.events.send(UiEvent::DeviceInfo(None));
         let _ = self.events.send(UiEvent::DeviceMode(false));
         let selected = requested_port
             .filter(|port| !port.trim().is_empty())
@@ -518,7 +543,6 @@ impl EngineActor {
         self.device_info = None;
         self.pending_key_one_tap = None;
         let _ = self.events.send(UiEvent::DeviceMode(false));
-        let _ = self.events.send(UiEvent::DeviceInfo(None));
         if report {
             let _ = self.events.send(UiEvent::Status {
                 text: "Disconnected".into(),
@@ -633,9 +657,6 @@ impl EngineActor {
                 self.reset_display_session();
                 self.device_responding = false;
                 self.device_info = DeviceInfo::from_hello(&message);
-                let _ = self
-                    .events
-                    .send(UiEvent::DeviceInfo(self.device_info.clone()));
                 self.log(
                     "Unsupported firmware identity or protocol; waiting for compatible firmware"
                         .into(),
@@ -681,7 +702,6 @@ impl EngineActor {
                         self.device_mode = DeviceMode::Normal;
                         let _ = self.events.send(UiEvent::DeviceMode(false));
                     }
-                    let _ = self.events.send(UiEvent::DeviceInfo(Some(info.clone())));
                     self.publish_device_status();
                     if info.protocol != Some(1) {
                         self.log(format!(
@@ -915,7 +935,6 @@ impl EngineActor {
         let info = self.device_info.get_or_insert_with(DeviceInfo::default);
         info.display_ready = Some(ready);
         info.display_error = error;
-        let _ = self.events.send(UiEvent::DeviceInfo(Some(info.clone())));
         self.publish_device_status();
     }
 
@@ -1082,19 +1101,10 @@ impl EngineActor {
             state: action.state,
         });
         self.emit_actions();
-        let image = if action.state {
-            action.image_on
-        } else {
-            action.image_off
-        };
+        let (display, display_value) = action.toggle_display(action.state);
         let completion = Action {
-            display: if image.trim().is_empty() {
-                DISPLAY_NONE
-            } else {
-                DISPLAY_IMAGE
-            }
-            .into(),
-            display_value: image,
+            display,
+            display_value,
             ..Action::default()
         };
         self.run_action_strings_async(branches, completion);
@@ -1120,7 +1130,11 @@ impl EngineActor {
             _ => discord_toggle_state(&value, &snapshot).is_some(),
         };
         if !known {
-            self.log("Discord voice settings are unavailable; check the connection and RPC authorization".into());
+            let reason = self.discord.as_ref().map_or_else(
+                || "Discord voice actions need Rich Presence turned on in Settings".to_owned(),
+                DiscordSession::voice_unavailable_reason,
+            );
+            self.log(format!("Discord voice action skipped: {reason}"));
             return;
         }
         let fields = discord_voice_fields_for_steps(&value, &snapshot, steps);
@@ -1141,7 +1155,17 @@ impl EngineActor {
         } else {
             &action.display
         };
-        self.apply_display(display, &action.display_value);
+        if display == DISPLAY_DISCORD {
+            // Shown once Discord confirms the change, so the OLED never shows a guess.
+            self.discord_status_request = Some(DiscordStatusRequest {
+                value,
+                image_on: action.image_on.clone(),
+                image_off: action.image_off.clone(),
+                deadline: Instant::now() + Duration::from_secs(5),
+            });
+        } else {
+            self.apply_display(display, &action.display_value);
+        }
         self.update_presence_activity();
     }
 
@@ -1199,6 +1223,18 @@ impl EngineActor {
             DISPLAY_IMAGE => self.send_image(value),
             DISPLAY_VOLUME => self.send_system_status(DISPLAY_VOLUME),
             DISPLAY_MEDIA => self.send_system_status(DISPLAY_MEDIA),
+            DISPLAY_DISCORD => {
+                let lines = self
+                    .discord
+                    .as_ref()
+                    .and_then(|client| {
+                        discord_status_lines("discord-mute", &client.voice_settings, &self.locale())
+                    })
+                    .unwrap_or_else(|| {
+                        vec!["DISCORD".into(), self.locale().text("not_signed_in").into()]
+                    });
+                self.send_text(lines);
+            }
             _ => {}
         }
     }
@@ -1216,6 +1252,7 @@ impl EngineActor {
         self.status_in_flight = true;
         let sender = self.sender.clone();
         let is_media = kind == DISPLAY_MEDIA;
+        let locale = self.locale();
         match thread::Builder::new()
             .name("keycorusted-status".into())
             .spawn(move || {
@@ -1223,9 +1260,9 @@ impl EngineActor {
                     thread::sleep(Duration::from_millis(300));
                 }
                 let lines = if is_media {
-                    system::media_display_lines(&system::media_status())
+                    system::media_display_lines(&system::media_status(), &locale)
                 } else {
-                    system::volume_display_lines(&system::volume_status())
+                    system::volume_display_lines(&system::volume_status(), &locale)
                 };
                 let _ = sender.send(EngineCommand::SystemStatusReady(sequence, lines));
             }) {
@@ -1311,18 +1348,22 @@ impl EngineActor {
             return;
         }
         self.display_sequence = self.display_sequence.wrapping_add(1);
+        let time = splash::time_info(&self.locale());
         let buffer = match self.splash_config.mode.as_str() {
             SPLASH_MODE_STATIC => Ok(splash::load_buffer(&self.data_dir.join("splash.bin"))),
-            SPLASH_MODE_CLOCK => splash::clock_buffer(&splash::time_info()).map(Some),
+            SPLASH_MODE_CLOCK => splash::clock_buffer(&time).map(Some),
+            splash::SPLASH_MODE_DATE_TIME => {
+                splash::date_time_buffer(&time, &self.splash_config).map(Some)
+            }
             SPLASH_MODE_TEXT => splash::text_buffer(
-                &splash::clock_lines(&splash::time_info()),
+                &splash::clock_lines(&time),
                 self.splash_config.font_size,
                 &self.splash_config.alignment,
                 self.splash_config.line_spacing,
             )
             .map(Some),
             SPLASH_MODE_CUSTOM => splash::text_buffer(
-                &splash::render_template(&self.splash_config.template, &splash::time_info()),
+                &splash::render_template(&self.splash_config.template, &time),
                 self.splash_config.font_size,
                 &self.splash_config.alignment,
                 self.splash_config.line_spacing,
@@ -1343,6 +1384,10 @@ impl EngineActor {
                 let _ = self.send_json(&message);
             }
         }
+    }
+
+    fn locale(&self) -> crate::i18n::Locale {
+        crate::i18n::Locale::from_settings(&self.locale_settings.0, &self.locale_settings.1)
     }
 
     fn render_display_lines(&self, lines: Vec<String>) -> Vec<String> {
@@ -1482,13 +1527,20 @@ impl EngineActor {
     fn apply_presence(&mut self, settings: PresenceSettings) {
         self.presence_settings = settings;
         let client_id = self.presence_settings.client_id.trim();
+        let client_secret = self.presence_settings.client_secret.trim();
         if self.presence_settings.enabled && !client_id.is_empty() {
-            if self
-                .discord
-                .as_ref()
-                .is_none_or(|client| client.client_id != client_id)
-            {
-                self.discord = Some(DiscordSession::new(client_id.to_owned()));
+            if self.discord.as_ref().is_none_or(|client| {
+                client.client_id != client_id
+                    || client.client_secret != client_secret
+                    || client.auth == AuthState::Unavailable
+            }) {
+                self.discord = Some(DiscordSession::with_auth(
+                    client_id.to_owned(),
+                    client_secret.to_owned(),
+                    Some(self.data_dir.join("discord_token.json")),
+                ));
+                self.discord_voice_state = None;
+                self.discord_status_request = None;
                 self.log("Discord presence started".into());
             }
             self.update_presence_activity();
@@ -1502,16 +1554,98 @@ impl EngineActor {
             return;
         };
         let (updates, error) = client.tick();
+        let notices = client.take_notices();
+        for notice in notices {
+            self.log(notice);
+        }
         if let Some(error) = error {
             self.log(format!("Discord IPC: {error}"));
         }
         for update in updates {
-            self.sync_discord_toggle_states(&update.settings);
+            let shown = self.show_discord_status(&update.settings);
+            self.sync_discord_toggle_states(&update.settings, !shown);
             self.update_presence_activity();
         }
     }
 
-    fn sync_discord_toggle_states(&mut self, settings: &Value) {
+    /// Shows the voice state on the OLED after a confirmed change: the result of a Discord
+    /// action with the "discord_status" display, or a mute/deafen change made in Discord itself
+    /// while a mute or deafen key uses that display. The action's own picture for the new
+    /// state (Image when on/off) is shown instead of the text when one is set. Returns whether
+    /// anything was shown.
+    fn show_discord_status(&mut self, settings: &Value) -> bool {
+        let previous = self.discord_voice_state;
+        let current = discord_voice_state(settings);
+        if current.is_some() {
+            self.discord_voice_state = current;
+        }
+        let request = self
+            .discord_status_request
+            .take()
+            .filter(|request| Instant::now() <= request.deadline);
+        let (value, images) = match request {
+            Some(request) => (request.value, Some((request.image_on, request.image_off))),
+            None if previous.is_some()
+                && current.is_some()
+                && previous != current
+                && self.discord_status_mapped() =>
+            {
+                let deaf_changed = previous.map(|state| state.1) != current.map(|state| state.1);
+                let value = if deaf_changed {
+                    "discord-deafen"
+                } else {
+                    "discord-mute"
+                };
+                (value.to_owned(), self.mapped_discord_images(value))
+            }
+            None => return false,
+        };
+        if let Some((image_on, image_off)) = images
+            && let Some(state) = discord_toggle_state(&value, settings)
+        {
+            let image = if state { image_on } else { image_off };
+            if !image.trim().is_empty() {
+                self.send_image(&image);
+                return true;
+            }
+        }
+        match discord_status_lines(&value, settings, &self.locale()) {
+            Some(lines) => {
+                self.send_text(lines);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The on/off pictures of the mapped Discord action for `value` that shows its status.
+    fn mapped_discord_images(&self, value: &str) -> Option<(String, String)> {
+        self.store
+            .actions
+            .values()
+            .find(|action| {
+                action.kind == ACTION_DISCORD
+                    && action.value.trim() == value
+                    && Self::shows_discord_status(action)
+            })
+            .map(|action| (action.image_on.clone(), action.image_off.clone()))
+    }
+
+    fn shows_discord_status(action: &Action) -> bool {
+        action.display == DISPLAY_DISCORD
+            || (action.display == DISPLAY_NONE
+                && Action::default_display_for_kind(&action.kind) == DISPLAY_DISCORD)
+    }
+
+    fn discord_status_mapped(&self) -> bool {
+        self.store.actions.values().any(|action| {
+            action.kind == ACTION_DISCORD
+                && matches!(action.value.trim(), "discord-mute" | "discord-deafen")
+                && Self::shows_discord_status(action)
+        })
+    }
+
+    fn sync_discord_toggle_states(&mut self, settings: &Value, show_images: bool) {
         let mut changed = false;
         let mut image = None;
         let ids = self.store.actions.keys().cloned().collect::<Vec<_>>();
@@ -1562,7 +1696,7 @@ impl EngineActor {
             self.emit_actions();
             self.update_presence_activity();
         }
-        if let Some(image) = image {
+        if show_images && let Some(image) = image {
             self.send_image(&image);
         }
     }
@@ -1728,8 +1862,47 @@ mod tests {
     }
 
     #[test]
-    fn display_acknowledgements_and_errors_update_device_readiness() {
+    fn discord_status_prefers_the_actions_picture_for_the_confirmed_state() {
         let (mut actor, events, directory) = actor_fixture();
+        let picture = directory.join("deafened-missing.png");
+        actor.discord_voice_state = Some((false, false));
+        actor.discord_status_request = Some(DiscordStatusRequest {
+            value: "discord-deafen".into(),
+            image_on: picture.display().to_string(),
+            image_off: String::new(),
+            deadline: Instant::now() + Duration::from_secs(5),
+        });
+        assert!(actor.show_discord_status(&json!({"mute":true, "deaf":true})));
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            UiEvent::Log(text) if text.contains("Failed to load display image")
+        )));
+        assert_eq!(actor.discord_voice_state, Some((true, true)));
+
+        // A change made in Discord itself shows nothing unless a mute/deafen key shows status.
+        assert!(!actor.show_discord_status(&json!({"mute":false, "deaf":false})));
+        actor.store.actions.insert(
+            "key:12:up".into(),
+            Action {
+                kind: ACTION_DISCORD.into(),
+                value: "discord-deafen".into(),
+                display: DISPLAY_DISCORD.into(),
+                image_off: picture.display().to_string(),
+                ..Action::default()
+            },
+        );
+        assert!(actor.show_discord_status(&json!({"mute":true, "deaf":true})));
+        assert_eq!(
+            actor.mapped_discord_images("discord-deafen").unwrap().1,
+            picture.display().to_string()
+        );
+        drop(actor);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn display_acknowledgements_and_errors_update_device_readiness() {
+        let (mut actor, _events, directory) = actor_fixture();
         actor.port_name = Some("COM5".into());
         actor.device_responding = true;
         actor.handle_message(json!({
@@ -1751,7 +1924,6 @@ mod tests {
         let info = actor.device_info.as_ref().unwrap();
         assert_eq!(info.display_ready, Some(false));
         assert_eq!(info.display_error.as_deref(), Some("I2C write failed"));
-        assert!(events.try_iter().any(|event| matches!(event, UiEvent::DeviceInfo(Some(info)) if info.display_error.as_deref() == Some("I2C write failed"))));
         drop(actor);
         fs::remove_dir_all(directory).unwrap();
     }

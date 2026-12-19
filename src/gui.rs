@@ -16,11 +16,12 @@ use tray_icon::{
 use crate::{
     actions::{
         self, ACTION_DISABLED, ACTION_DISCORD, ACTION_HOTKEY, ACTION_MACRO, ACTION_MEDIA,
-        ACTION_TOGGLE, ACTION_VOLUME, Action, DISCORD_VALUES, DISPLAY_IMAGE, DISPLAY_MEDIA,
-        DISPLAY_NONE, DISPLAY_TEXT, DISPLAY_VOLUME, MEDIA_VALUES, VOLUME_VALUES,
+        ACTION_TOGGLE, ACTION_VOLUME, Action, DISCORD_VALUES, DISPLAY_DISCORD, DISPLAY_IMAGE,
+        DISPLAY_MEDIA, DISPLAY_NONE, DISPLAY_TEXT, DISPLAY_VOLUME, MEDIA_VALUES, VOLUME_VALUES,
     },
     engine::{EngineCommand, EngineHandle, PortInfo, UiEvent},
-    protocol::{DISPLAY_HEIGHT, DISPLAY_WIDTH, DeviceInfo},
+    i18n,
+    protocol::{DISPLAY_HEIGHT, DISPLAY_WIDTH},
     splash::{self, SPLASH_MODE_STATIC, SPLASH_MODES, SplashConfig},
     store::{
         ActionStore, AppSettings, EVENTS, PresenceSettings, app_data_dir, event_id, event_label,
@@ -94,6 +95,10 @@ fn run_with_setup(
     )?;
     engine.send(EngineCommand::ApplyPresence(settings.presence.clone()));
     engine.send(EngineCommand::SetAutoReconnect(settings.connect_on_start));
+    engine.send(EngineCommand::SetLocale(
+        settings.screen_language.clone(),
+        settings.date_format.clone(),
+    ));
     engine.send(EngineCommand::RefreshPorts);
 
     let state = Rc::new(RefCell::new(UiState {
@@ -170,19 +175,30 @@ fn initialize_window(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
     ui.set_port_list(model(Vec::new()));
     ui.set_port_index(-1);
     ui.set_port_text(SharedString::default());
-    ui.set_status_text("Disconnected".into());
+    ui.global::<Choices>().on_index_of(|ids, value| {
+        use slint::Model;
+        ids.iter()
+            .position(|id| id == value)
+            .map_or(-1, |index| index as i32)
+    });
+    ui.set_status_text(i18n::tr("Disconnected").into());
     ui.set_connected(false);
     ui.set_device_busy(false);
     ui.set_encoder_step_label(SharedString::default());
-    set_device_details(ui, None);
     ui.set_action_events(model(
         EVENTS
             .iter()
-            .map(|(_, label)| SharedString::from(*label))
+            .map(|(id, _)| SharedString::from(*id))
             .collect(),
     ));
     ui.set_action_kinds(model(
-        actions::ACTION_TYPES
+        UI_ACTION_TYPES
+            .iter()
+            .map(|kind| SharedString::from(*kind))
+            .collect(),
+    ));
+    ui.set_macro_step_kinds(model(
+        MACRO_STEP_KINDS
             .iter()
             .map(|kind| SharedString::from(*kind))
             .collect(),
@@ -218,14 +234,22 @@ fn initialize_window(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
             .collect(),
     ));
     ui.set_splash_alignments(model(vec!["left".into(), "center".into()]));
-    ui.set_action_event("Key 1 press".into());
+    ui.set_splash_seconds_styles(model(
+        splash::SECONDS_STYLES
+            .iter()
+            .map(|style| SharedString::from(*style))
+            .collect(),
+    ));
+    ui.set_action_event("key:1:down".into());
     ui.set_action_kind(ACTION_DISABLED.into());
     ui.set_volume_value(VOLUME_VALUES[0].into());
     ui.set_media_value(MEDIA_VALUES[0].into());
     ui.set_discord_value(DISCORD_VALUES[0].into());
     ui.set_display_kind(DISPLAY_NONE.into());
+    apply_app_language(ui, &settings);
     ui.set_presence_enabled(settings.presence.enabled);
     ui.set_presence_client_id(settings.presence.client_id.into());
+    ui.set_presence_client_secret(settings.presence.client_secret.into());
     ui.set_presence_show_volume(settings.presence.show_volume);
     ui.set_presence_show_media(settings.presence.show_media);
     ui.set_presence_show_toggles(settings.presence.show_toggles);
@@ -268,7 +292,7 @@ fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
                 .send(EngineCommand::ToggleConnection(None));
         } else {
             let port = window.get_port_text().to_string();
-            window.set_status_text("Connecting...".into());
+            window.set_status_text(i18n::tr("Connecting...").into());
             app.borrow()
                 .engine
                 .send(EngineCommand::ToggleConnection(Some(port)));
@@ -338,10 +362,14 @@ fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
             if window.get_discord_value().is_empty() {
                 window.set_discord_value(DISCORD_VALUES[0].into());
             }
+            if window.get_display_kind() == DISPLAY_NONE {
+                window.set_display_kind(DISPLAY_DISCORD.into());
+            }
         } else if kind == ACTION_MACRO && window.get_action_value().is_empty() {
             window.set_action_value(
                 "hotkey: ctrl+c\nsleep: 100\nhotkey: ctrl+v\ndisplay: COPIED | TO CLIPBOARD".into(),
             );
+            refresh_macro_steps(&window);
         }
         let _ = &app;
     });
@@ -433,20 +461,68 @@ fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
         if key.is_empty() || key.starts_with("---") {
             return;
         }
-        if window.get_action_kind() == ACTION_HOTKEY {
-            let current = window.get_action_value().to_string();
-            let separator = if !current.is_empty() && !current.ends_with(['+', ' ', '\n']) {
-                "+"
-            } else {
-                ""
-            };
-            window.set_action_value(format!("{current}{separator}{key}").into());
-        } else if window.get_action_kind() == ACTION_MACRO {
-            let current = window.get_action_value().to_string();
-            window.set_action_value(format!("{current}{key}").into());
-        } else {
-            window.set_action_kind(ACTION_HOTKEY.into());
-            window.set_action_value(key.into());
+        let mut keys = actions::parse_hotkey(&window.get_new_step_keys());
+        if keys.len() < 16 && !keys.contains(&key) {
+            keys.push(key);
+        }
+        window.set_new_step_keys(keys.join("+").into());
+        window.set_new_step_keys_label(keys_label(&keys.join("+")).into());
+    });
+
+    let weak = ui.as_weak();
+    ui.on_add_macro_step(move || {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let kind = window.get_new_step_kind().to_string();
+        let text = window.get_new_step_text().trim().to_owned();
+        let line = match kind.as_str() {
+            "hotkey" if !window.get_new_step_keys().is_empty() => {
+                format!("hotkey: {}", window.get_new_step_keys())
+            }
+            "text" if !text.is_empty() => format!("text: {text}"),
+            "display" if !text.is_empty() => format!("display: {text}"),
+            "wait" => format!("sleep: {}", window.get_new_step_wait().max(0)),
+            "clear_display" => "clear_display".to_owned(),
+            _ => return,
+        };
+        let mut lines = macro_lines(&window.get_action_value());
+        lines.push(line);
+        window.set_action_value(lines.join("\n").into());
+        window.set_new_step_keys(SharedString::default());
+        window.set_new_step_keys_label(SharedString::default());
+        window.set_new_step_text(SharedString::default());
+        refresh_macro_steps(&window);
+    });
+
+    let weak = ui.as_weak();
+    ui.on_remove_macro_step(move |index| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let mut lines = macro_lines(&window.get_action_value());
+        if let Ok(index) = usize::try_from(index)
+            && index < lines.len()
+        {
+            lines.remove(index);
+            window.set_action_value(lines.join("\n").into());
+            refresh_macro_steps(&window);
+        }
+    });
+
+    let weak = ui.as_weak();
+    ui.on_move_macro_step(move |index, delta| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let mut lines = macro_lines(&window.get_action_value());
+        let (Ok(from), Ok(to)) = (usize::try_from(index), usize::try_from(index + delta)) else {
+            return;
+        };
+        if from < lines.len() && to < lines.len() {
+            lines.swap(from, to);
+            window.set_action_value(lines.join("\n").into());
+            refresh_macro_steps(&window);
         }
     });
 
@@ -454,6 +530,8 @@ fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
         ("browse_display_image", 0),
         ("browse_toggle_image_on", 1),
         ("browse_toggle_image_off", 2),
+        ("browse_toggle_display_on", 3),
+        ("browse_toggle_display_off", 4),
     ] {
         let weak = ui.as_weak();
         match callback {
@@ -467,9 +545,19 @@ fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
                     browse_image(&window, 1);
                 }
             }),
-            _ => ui.on_browse_toggle_image_off(move || {
+            2 => ui.on_browse_toggle_image_off(move || {
                 if let Some(window) = weak.upgrade() {
                     browse_image(&window, 2);
+                }
+            }),
+            3 => ui.on_browse_toggle_display_on(move || {
+                if let Some(window) = weak.upgrade() {
+                    browse_image(&window, 3);
+                }
+            }),
+            _ => ui.on_browse_toggle_display_off(move || {
+                if let Some(window) = weak.upgrade() {
+                    browse_image(&window, 4);
                 }
             }),
         }
@@ -477,19 +565,23 @@ fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
     }
 
     let weak = ui.as_weak();
-    let app = state.clone();
     ui.on_load_splash_image(move || {
+        let weak = weak.clone();
+        pick_file_in_background("PNG images", &["png"], move |path| {
+            if let Some(window) = weak.upgrade() {
+                window.invoke_splash_image_chosen(path.display().to_string().into());
+            }
+        });
+    });
+
+    let weak = ui.as_weak();
+    let app = state.clone();
+    ui.on_splash_image_chosen(move |path| {
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("PNG images", &["png"])
-            .pick_file()
-        else {
-            return;
-        };
-        let result = splash::open_image(&path.to_string_lossy())
-            .and_then(|image| splash::image_to_oled_buffer(&image, true));
+        let result =
+            splash::open_image(&path).and_then(|image| splash::image_to_oled_buffer(&image, true));
         match result {
             Ok(buffer) => {
                 app.borrow()
@@ -540,6 +632,7 @@ fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
         let presence = PresenceSettings {
             enabled: window.get_presence_enabled(),
             client_id: window.get_presence_client_id().to_string(),
+            client_secret: window.get_presence_client_secret().trim().to_string(),
             show_volume: window.get_presence_show_volume(),
             show_media: window.get_presence_show_media(),
             show_toggles: window.get_presence_show_toggles(),
@@ -573,11 +666,27 @@ fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
         let mut settings = app.borrow().settings.clone();
         settings.connect_on_start = window.get_connect_on_start();
         settings.start_minimized = window.get_start_minimized();
+        let pick = |values: &[&str], index: i32| {
+            values
+                .get(usize::try_from(index).unwrap_or(0))
+                .copied()
+                .unwrap_or("system")
+                .to_owned()
+        };
+        settings.screen_language = pick(i18n::LANGUAGES, window.get_screen_language_index());
+        settings.date_format = pick(i18n::DATE_FORMATS, window.get_date_format_index());
         if persist_settings(&window, &app, settings.clone()) {
-            app.borrow()
-                .engine
-                .send(EngineCommand::SetAutoReconnect(settings.connect_on_start));
+            let engine = &app.borrow().engine;
+            engine.send(EngineCommand::SetAutoReconnect(settings.connect_on_start));
+            engine.send(EngineCommand::SetLocale(
+                settings.screen_language.clone(),
+                settings.date_format.clone(),
+            ));
         }
+        let settings = app.borrow().settings.clone();
+        apply_app_language(&window, &settings);
+        refresh_actions_list(&window, &app);
+        window.set_splash_status(splash_status(&app).into());
     });
 
     let weak = ui.as_weak();
@@ -615,7 +724,7 @@ fn poll_engine_events(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
                 connected,
                 port,
             } => {
-                ui.set_status_text(text.into());
+                ui.set_status_text(translate_status(&text).into());
                 ui.set_connected(connected);
                 if let Some(port) = port {
                     let mut settings = state.borrow().settings.clone();
@@ -625,7 +734,6 @@ fn poll_engine_events(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
                     }
                 }
             }
-            UiEvent::DeviceInfo(info) => set_device_details(ui, info.as_ref()),
             UiEvent::DeviceMode(busy) => ui.set_device_busy(busy),
             UiEvent::Log(message) => log_line(ui, state, &message),
             UiEvent::KeyState { key, pressed } if (1..=12).contains(&key) => {
@@ -716,111 +824,6 @@ fn poll_engine_events(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
     }
 }
 
-fn set_device_details(ui: &MainWindow, info: Option<&DeviceInfo>) {
-    let Some(info) = info else {
-        ui.set_device_name("Not detected".into());
-        ui.set_device_protocol("Waiting for firmware metadata".into());
-        ui.set_device_display_details("Display information unavailable".into());
-        ui.set_device_matrix_details("Matrix information unavailable".into());
-        ui.set_device_encoder_details("Encoder information unavailable".into());
-        ui.set_device_info_note("Firmware sends hardware details only at device startup. A later connection works without them.".into());
-        ui.set_device_info_warning(false);
-        return;
-    };
-
-    ui.set_device_name(info.device.as_deref().unwrap_or("Unknown firmware").into());
-    let protocol = info
-        .protocol
-        .map(|version| format!("Protocol {version}"))
-        .unwrap_or_else(|| "Protocol unknown".into());
-    ui.set_device_protocol(protocol.into());
-
-    let display = match (
-        info.display_ready,
-        info.display_width,
-        info.display_height,
-        info.display_buffer_bytes,
-    ) {
-        (Some(ready), Some(width), Some(height), Some(bytes)) => format!(
-            "{} · {width} × {height} px · {bytes} bytes",
-            if ready { "Ready" } else { "Unavailable" },
-        ),
-        (Some(ready), _, _, _) => {
-            if ready {
-                "Ready".into()
-            } else {
-                "Unavailable".into()
-            }
-        }
-        _ => "Not reported".into(),
-    };
-    ui.set_device_display_details(display.into());
-
-    let rows = if info.row_pins.is_empty() {
-        "rows unknown".into()
-    } else {
-        format!("rows GP{}", join_pins(&info.row_pins))
-    };
-    let cols = if info.col_pins.is_empty() {
-        "columns unknown".into()
-    } else {
-        format!("columns GP{}", join_pins(&info.col_pins))
-    };
-    let matrix_size = match (info.matrix_rows, info.matrix_cols) {
-        (Some(rows), Some(cols)) => format!("{rows} × {cols}"),
-        _ => "Matrix".into(),
-    };
-    ui.set_device_matrix_details(format!("{matrix_size} · {rows} · {cols}").into());
-
-    let pin = |name: &str, value: Option<i64>| value.map(|pin| format!("{name} GP{pin}"));
-    let encoder_pins = [
-        pin("A", info.encoder_a_pin),
-        pin("B", info.encoder_b_pin),
-        pin("Button", info.encoder_button_pin),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
-    ui.set_device_encoder_details(if encoder_pins.is_empty() {
-        "Not reported".into()
-    } else {
-        encoder_pins.join(" · ").into()
-    });
-
-    let mut warnings = Vec::new();
-    let unsupported_protocol = info.protocol.is_some_and(|version| version != 1);
-    let unsupported_display = info.has_display_geometry() && !info.has_supported_display();
-    if unsupported_protocol {
-        warnings.push("This app supports firmware protocol 1".to_owned());
-    }
-    if unsupported_display {
-        warnings.push(format!(
-            "This app expects a {DISPLAY_WIDTH}×{DISPLAY_HEIGHT} OLED with a {}-byte buffer",
-            crate::protocol::DISPLAY_BUFFER_SIZE
-        ));
-    }
-    if let Some(error) = &info.display_error {
-        warnings.push(format!("OLED error: {error}"));
-    }
-    if warnings.is_empty() && info.protocol.is_none() {
-        warnings.push("Firmware metadata is incomplete.".to_owned());
-    }
-    if warnings.is_empty() && info.display_ready == Some(false) {
-        warnings
-            .push("The display is unavailable; the firmware will retry initialization.".to_owned());
-    }
-    let warning = !warnings.is_empty();
-    ui.set_device_info_note(warnings.join(" ").into());
-    ui.set_device_info_warning(warning);
-}
-
-fn join_pins(pins: &[i64]) -> String {
-    pins.iter()
-        .map(i64::to_string)
-        .collect::<Vec<_>>()
-        .join(", GP")
-}
-
 fn set_key_pressed(ui: &MainWindow, key: i32, pressed: bool) {
     match key {
         1 => ui.set_key_1_pressed(pressed),
@@ -872,7 +875,7 @@ fn select_port_index(
 }
 
 fn select_action(ui: &MainWindow, state: &Rc<RefCell<UiState>>, selected: &str) {
-    load_selected_action(ui, state, event_label(selected).to_owned());
+    load_selected_action(ui, state, selected.to_owned());
     let event = selected.to_owned();
     let index = state
         .borrow()
@@ -887,7 +890,7 @@ fn select_action(ui: &MainWindow, state: &Rc<RefCell<UiState>>, selected: &str) 
 fn load_selected_action(ui: &MainWindow, state: &Rc<RefCell<UiState>>, label: String) {
     let event = event_id(&label).to_owned();
     state.borrow_mut().selected_event = event.clone();
-    ui.set_action_event(label.into());
+    ui.set_action_event(event.clone().into());
     let action = state
         .borrow()
         .actions
@@ -899,14 +902,21 @@ fn load_selected_action(ui: &MainWindow, state: &Rc<RefCell<UiState>>, label: St
 
 fn load_action_into_widgets(ui: &MainWindow, action: &Action) {
     let action = action.clone().normalized();
-    ui.set_action_kind(action.kind.clone().into());
-    ui.set_action_value(
-        if matches!(action.kind.as_str(), ACTION_HOTKEY | ACTION_MACRO) {
+    let [(on, on_value), (off, off_value)] =
+        [action.toggle_display(true), action.toggle_display(false)];
+    // Hotkeys and macros share one editor: a hotkey is a macro with one key step.
+    if action.kind == ACTION_HOTKEY {
+        ui.set_action_kind(ACTION_MACRO.into());
+        ui.set_action_value(format!("hotkey: {}", action.value.trim()).into());
+    } else {
+        ui.set_action_kind(action.kind.clone().into());
+        ui.set_action_value(if action.kind == ACTION_MACRO {
             action.value.clone().into()
         } else {
             SharedString::default()
-        },
-    );
+        });
+    }
+    refresh_macro_steps(ui);
     if action.kind == ACTION_VOLUME && VOLUME_VALUES.contains(&action.value.as_str()) {
         ui.set_volume_value(action.value.clone().into());
     }
@@ -918,6 +928,20 @@ fn load_action_into_widgets(ui: &MainWindow, action: &Action) {
     }
     ui.set_toggle_action_on(action.action_on.into());
     ui.set_toggle_action_off(action.action_off.into());
+    ui.set_discord_response(
+        if action.kind == ACTION_DISCORD
+            && (!action.image_on.trim().is_empty() || !action.image_off.trim().is_empty())
+        {
+            DISCORD_RESPONSE_CUSTOM
+        } else {
+            DISCORD_RESPONSE_DEFAULT
+        }
+        .into(),
+    );
+    ui.set_toggle_display_on(on.into());
+    ui.set_toggle_display_on_value(on_value.into());
+    ui.set_toggle_display_off(off.into());
+    ui.set_toggle_display_off_value(off_value.into());
     ui.set_toggle_image_on(action.image_on.into());
     ui.set_toggle_image_off(action.image_off.into());
     ui.set_display_kind(action.display.into());
@@ -933,7 +957,51 @@ fn build_action_from_widgets(ui: &MainWindow) -> Action {
         ACTION_TOGGLE => String::new(),
         _ => ui.get_action_value().to_string(),
     };
-    let display = valid_or(&ui.get_display_kind(), actions::DISPLAY_TYPES, DISPLAY_NONE);
+    // Volume, media and Discord actions always show their own status; only a Discord toggle
+    // can swap the default text for the person's own pictures.
+    let display = match kind.as_str() {
+        ACTION_VOLUME => DISPLAY_VOLUME.to_owned(),
+        ACTION_MEDIA => DISPLAY_MEDIA.to_owned(),
+        ACTION_DISCORD => DISPLAY_DISCORD.to_owned(),
+        _ => valid_or(&ui.get_display_kind(), actions::DISPLAY_TYPES, DISPLAY_NONE),
+    };
+    let keep_images = match kind.as_str() {
+        ACTION_DISCORD => {
+            ui.get_discord_response() == DISCORD_RESPONSE_CUSTOM
+                && !value.contains("volume")
+                && !value.contains("output")
+        }
+        // A toggle's pictures now live in its per-state screen responses.
+        ACTION_TOGGLE => false,
+        _ => true,
+    };
+    let toggle_display = |kind: SharedString, value: SharedString| {
+        let kind = valid_or(&kind, actions::DISPLAY_TYPES, DISPLAY_NONE);
+        let value = if kind == DISPLAY_TEXT || kind == DISPLAY_IMAGE {
+            value.to_string()
+        } else {
+            String::new()
+        };
+        (kind, value)
+    };
+    let (display_on, display_on_value) = if kind == ACTION_TOGGLE {
+        toggle_display(ui.get_toggle_display_on(), ui.get_toggle_display_on_value())
+    } else {
+        Default::default()
+    };
+    let (display_off, display_off_value) = if kind == ACTION_TOGGLE {
+        toggle_display(
+            ui.get_toggle_display_off(),
+            ui.get_toggle_display_off_value(),
+        )
+    } else {
+        Default::default()
+    };
+    let display = if kind == ACTION_TOGGLE {
+        DISPLAY_NONE.to_owned()
+    } else {
+        display
+    };
     Action {
         kind: valid_or(
             &ui.get_action_kind(),
@@ -950,10 +1018,25 @@ fn build_action_from_widgets(ui: &MainWindow) -> Action {
         state: false,
         action_on: ui.get_toggle_action_on().to_string(),
         action_off: ui.get_toggle_action_off().to_string(),
-        image_on: ui.get_toggle_image_on().to_string(),
-        image_off: ui.get_toggle_image_off().to_string(),
+        image_on: if keep_images {
+            ui.get_toggle_image_on().to_string()
+        } else {
+            String::new()
+        },
+        image_off: if keep_images {
+            ui.get_toggle_image_off().to_string()
+        } else {
+            String::new()
+        },
+        display_on,
+        display_on_value,
+        display_off,
+        display_off_value,
     }
 }
+
+const DISCORD_RESPONSE_DEFAULT: &str = "Default";
+const DISCORD_RESPONSE_CUSTOM: &str = "Custom images";
 
 fn valid_or(value: &str, valid: &[&str], fallback: &str) -> String {
     if valid.contains(&value) {
@@ -978,17 +1061,16 @@ fn refresh_actions_list(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
         .actions
         .iter()
         .map(|(event_id, action)| {
-            let label = event_label(event_id);
+            let label = translated_event_label(event_id);
             let detail = if action.kind == ACTION_TOGGLE {
-                if action.state {
-                    "ON".to_owned()
-                } else {
-                    "OFF".to_owned()
-                }
+                i18n::tr(if action.state { "ON" } else { "OFF" })
             } else {
                 short_value(&action.value, 56)
             };
-            format!("{label}  |  {}  |  {detail}", action.kind)
+            format!(
+                "{label}  |  {}  |  {detail}",
+                i18n::tr(action_kind_label(&action.kind))
+            )
         })
         .map(SharedString::from)
         .collect();
@@ -1003,23 +1085,60 @@ fn short_value(value: &str, limit: usize) -> String {
     format!("{}...", value.chars().take(limit - 3).collect::<String>())
 }
 
-fn browse_image(ui: &MainWindow, field: u8) {
-    let Some(path) = rfd::FileDialog::new()
-        .add_filter(
-            "Images",
-            &["png", "gif", "ppm", "pgm", "jpg", "jpeg", "bmp"],
-        )
-        .pick_file()
-    else {
+static FILE_DIALOG_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Opens a file picker on its own thread and hands the chosen file to `chosen` on the UI
+/// thread. A dialog shown from the UI thread runs its own message loop there, and with some
+/// shell file-dialog replacements that loop spins on the blocked Slint window's paint messages
+/// and the app hangs with an invisible dialog.
+fn pick_file_in_background(
+    filter_name: &'static str,
+    extensions: &'static [&'static str],
+    chosen: impl FnOnce(std::path::PathBuf) + Send + 'static,
+) {
+    use std::sync::atomic::Ordering;
+    if FILE_DIALOG_OPEN.swap(true, Ordering::SeqCst) {
         return;
-    };
+    }
+    let spawned = std::thread::Builder::new()
+        .name("keycorusted-file-dialog".into())
+        .spawn(move || {
+            let path = rfd::FileDialog::new()
+                .add_filter(filter_name, extensions)
+                .pick_file();
+            FILE_DIALOG_OPEN.store(false, Ordering::SeqCst);
+            if let Some(path) = path {
+                let _ = slint::invoke_from_event_loop(move || chosen(path));
+            }
+        });
+    if spawned.is_err() {
+        FILE_DIALOG_OPEN.store(false, Ordering::SeqCst);
+    }
+}
+
+fn browse_image(ui: &MainWindow, field: u8) {
+    let weak = ui.as_weak();
+    pick_file_in_background(
+        "Images",
+        &["png", "gif", "ppm", "pgm", "jpg", "jpeg", "bmp"],
+        move |path| {
+            if let Some(window) = weak.upgrade() {
+                set_browsed_image(&window, field, &path);
+            }
+        },
+    );
+}
+
+fn set_browsed_image(ui: &MainWindow, field: u8, path: &std::path::Path) {
     match field {
         0 => {
             ui.set_display_kind(DISPLAY_IMAGE.into());
             ui.set_display_value(path.display().to_string().into());
         }
         1 => ui.set_toggle_image_on(path.display().to_string().into()),
-        _ => ui.set_toggle_image_off(path.display().to_string().into()),
+        2 => ui.set_toggle_image_off(path.display().to_string().into()),
+        3 => ui.set_toggle_display_on_value(path.display().to_string().into()),
+        _ => ui.set_toggle_display_off_value(path.display().to_string().into()),
     }
 }
 
@@ -1050,6 +1169,12 @@ fn splash_config_from_widgets(ui: &MainWindow) -> SplashConfig {
         font_size: parse_int(ui.get_splash_font_size(), 8, 24, 12),
         alignment: valid_or(&ui.get_splash_alignment(), &["left", "center"], "left"),
         line_spacing: parse_int(ui.get_splash_line_spacing(), 0, 8, 2),
+        seconds_style: valid_or(
+            &ui.get_splash_seconds_style(),
+            splash::SECONDS_STYLES,
+            "both",
+        ),
+        blink_colon: ui.get_splash_blink_colon(),
     }
     .normalized()
 }
@@ -1062,6 +1187,8 @@ fn set_splash_fields(ui: &MainWindow, config: &SplashConfig) {
     ui.set_splash_font_size(config.font_size.to_string().into());
     ui.set_splash_line_spacing(config.line_spacing.to_string().into());
     ui.set_splash_alignment(config.alignment.clone().into());
+    ui.set_splash_seconds_style(config.seconds_style.clone().into());
+    ui.set_splash_blink_colon(config.blink_colon);
 }
 
 fn format_float(value: f64) -> String {
@@ -1075,30 +1202,37 @@ fn splash_status(state: &Rc<RefCell<UiState>>) -> String {
     if config.mode == SPLASH_MODE_STATIC {
         let path = app.data_dir.join("splash.bin");
         if let Some(buffer) = &app.splash_buffer {
-            return format!(
+            return i18n::tr_with(
                 "Splash ready: {} ({} bytes)",
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("splash.bin"),
-                buffer.len()
+                &[
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("splash.bin"),
+                    &buffer.len().to_string(),
+                ],
             );
         }
         if path.exists() {
-            return format!(
+            return i18n::tr_with(
                 "Splash file present: {}",
-                path.file_name()
+                &[path
+                    .file_name()
                     .and_then(|name| name.to_str())
-                    .unwrap_or("splash.bin")
+                    .unwrap_or("splash.bin")],
             );
         }
-        format!(
+        i18n::tr_with(
             "No splash saved at {}",
-            path.file_name()
+            &[path
+                .file_name()
                 .and_then(|name| name.to_str())
-                .unwrap_or("splash.bin")
+                .unwrap_or("splash.bin")],
         )
     } else {
-        format!("Splash mode: {} (auto-refresh)", config.mode)
+        i18n::tr_with(
+            "Splash mode: {} (auto-refresh)",
+            &[&i18n::tr(splash_mode_label(&config.mode))],
+        )
     }
 }
 
@@ -1115,6 +1249,7 @@ fn persist_settings(ui: &MainWindow, state: &Rc<RefCell<UiState>>, settings: App
             ui.set_start_minimized(previous.start_minimized);
             ui.set_presence_enabled(previous.presence.enabled);
             ui.set_presence_client_id(previous.presence.client_id.into());
+            ui.set_presence_client_secret(previous.presence.client_secret.into());
             ui.set_presence_show_volume(previous.presence.show_volume);
             ui.set_presence_show_media(previous.presence.show_media);
             ui.set_presence_show_toggles(previous.presence.show_toggles);
@@ -1209,6 +1344,269 @@ fn key_groups() -> Vec<(&'static str, Vec<String>)> {
     ]
 }
 
+/// Fills the language and date format pickers, naming what "Windows setting" means today.
+fn set_locale_fields(ui: &MainWindow, settings: &AppSettings) {
+    let system = i18n::Locale::from_settings("system", "system");
+    let languages = i18n::LANGUAGES
+        .iter()
+        .map(|value| match *value {
+            "system" => i18n::tr_with("Windows setting ({})", &[system.language.name()]),
+            "polish" => i18n::Language::Polish.name().to_owned(),
+            _ => i18n::Language::English.name().to_owned(),
+        })
+        .map(SharedString::from)
+        .collect();
+    let formats = i18n::DATE_FORMATS
+        .iter()
+        .map(|value| match *value {
+            "system" => i18n::tr_with("Windows setting ({})", &[&system.date_pattern]),
+            pattern => pattern.to_owned(),
+        })
+        .map(SharedString::from)
+        .collect();
+    ui.set_screen_languages(model(languages));
+    ui.set_date_formats(model(formats));
+    let index = |values: &[&str], value: &str| {
+        values.iter().position(|item| *item == value).unwrap_or(0) as i32
+    };
+    ui.set_screen_language_index(index(i18n::LANGUAGES, &settings.screen_language));
+    ui.set_date_format_index(index(i18n::DATE_FORMATS, &settings.date_format));
+    let locale = i18n::Locale::from_settings(&settings.screen_language, &settings.date_format);
+    let today = chrono::Local::now().date_naive();
+    let sample = format!(
+        "{} {} · {}",
+        locale.weekday(today),
+        locale.date(today),
+        locale.text("muted")
+    );
+    ui.set_locale_preview(i18n::tr_with("On the keypad: {}", &[&sample]).into());
+}
+
+/// Switches the app window to the language setting and refills every translated list.
+fn apply_app_language(ui: &MainWindow, settings: &AppSettings) {
+    let language = i18n::Language::from_setting(&settings.screen_language);
+    i18n::set_app_language(language);
+    // Fails only when no translations are bundled, and English then shows anyway.
+    let _ = slint::select_bundled_translation(language.code());
+    let labels = |ids: &[&str], label: fn(&str) -> &'static str| {
+        model(
+            ids.iter()
+                .map(|id| SharedString::from(i18n::tr(label(id))))
+                .collect(),
+        )
+    };
+    ui.set_action_events_labels(model(
+        EVENTS
+            .iter()
+            .map(|(id, _)| SharedString::from(translated_event_label(id)))
+            .collect(),
+    ));
+    ui.set_action_kinds_labels(labels(UI_ACTION_TYPES, action_kind_label));
+    ui.set_macro_step_kinds_labels(labels(MACRO_STEP_KINDS, macro_step_kind_label));
+    refresh_macro_steps(ui);
+    ui.set_volume_values_labels(labels(VOLUME_VALUES, value_label));
+    ui.set_media_values_labels(labels(MEDIA_VALUES, value_label));
+    ui.set_discord_values_labels(labels(DISCORD_VALUES, value_label));
+    ui.set_display_kinds_labels(labels(actions::DISPLAY_TYPES, display_kind_label));
+    ui.set_splash_modes_labels(labels(SPLASH_MODES, splash_mode_label));
+    ui.set_splash_alignments_labels(labels(&["left", "center"], value_label));
+    ui.set_splash_seconds_styles_labels(labels(splash::SECONDS_STYLES, value_label));
+    let status = ui.get_status_text().to_string();
+    ui.set_status_text(translate_status(&untranslate_status(&status)).into());
+    set_locale_fields(ui, settings);
+}
+
+/// An input's name in the app language, such as "Key 3 press".
+fn translated_event_label(event_id: &str) -> String {
+    let label = event_label(event_id);
+    for pattern in ["Key {} press", "Key {} release"] {
+        let (prefix, suffix) = pattern.split_once("{}").unwrap_or_default();
+        if let Some(number) = label
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(suffix))
+        {
+            return i18n::tr_with(pattern, &[number]);
+        }
+    }
+    i18n::tr(label)
+}
+
+/// The engine's connection status in the app language. Parts are joined by " · ".
+fn translate_status(text: &str) -> String {
+    text.split(" · ")
+        .map(|part| match part.strip_prefix("Connected to ") {
+            Some(port) => i18n::tr_with("Connected to {}", &[port]),
+            None => i18n::tr(part),
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// The English status for a status line shown in any language, so it can be re-translated.
+fn untranslate_status(text: &str) -> String {
+    for language in [i18n::Language::English, i18n::Language::Polish] {
+        let previous = i18n::app_language();
+        i18n::set_app_language(language);
+        let english = ["Disconnected", "Connecting...", "No serial port selected"]
+            .into_iter()
+            .find(|english| i18n::tr(english) == text);
+        i18n::set_app_language(previous);
+        if let Some(english) = english {
+            return english.to_owned();
+        }
+    }
+    text.to_owned()
+}
+
+/// Action types the Response picker offers; stored hotkeys open in the macro editor.
+const UI_ACTION_TYPES: &[&str] = &[
+    ACTION_DISABLED,
+    ACTION_MACRO,
+    ACTION_VOLUME,
+    ACTION_MEDIA,
+    ACTION_TOGGLE,
+    ACTION_DISCORD,
+];
+
+/// Step types the macro editor can add, as macro script commands.
+const MACRO_STEP_KINDS: &[&str] = &["hotkey", "text", "wait", "display", "clear_display"];
+
+fn macro_step_kind_label(kind: &str) -> &'static str {
+    match kind {
+        "hotkey" => "Press keys",
+        "text" => "Type text",
+        "wait" => "Wait",
+        "display" => "Show on screen",
+        _ => "Clear screen",
+    }
+}
+
+/// The macro script's step lines; blank lines are dropped.
+fn macro_lines(script: &str) -> Vec<String> {
+    script
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// "ctrl+shift+a" as "Ctrl + Shift + A".
+fn keys_label(keys: &str) -> String {
+    actions::parse_hotkey(keys)
+        .iter()
+        .map(|key| {
+            let mut characters = key.chars();
+            characters.next().map_or_else(String::new, |first| {
+                first.to_uppercase().collect::<String>() + characters.as_str()
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+/// How one macro line appears as a step: its translated title and a short detail.
+fn macro_step_view(line: &str) -> (String, String) {
+    if let Some(note) = line.strip_prefix('#') {
+        return (i18n::tr("Note"), note.trim().to_owned());
+    }
+    let (command, value) = actions::split_macro_line(line);
+    let (title, detail) = match command.as_str() {
+        "hotkey" | "combo" | "key" | "press" | "function" | "volume" | "media" => {
+            ("Press keys", keys_label(&value))
+        }
+        "text" | "type" => ("Type text", format!("\"{value}\"")),
+        "sleep" | "wait" | "delay" => (
+            "Wait",
+            actions::parse_delay(&value).map_or(value.clone(), |ms| format!("{ms} ms")),
+        ),
+        "display" | "oled" | "screen" => (
+            "Show on screen",
+            actions::display_lines_from_value(&value).join(" | "),
+        ),
+        "clear_display" | "clear_oled" | "clear_screen" => ("Clear screen", String::new()),
+        _ => ("Unknown step", line.to_owned()),
+    };
+    (i18n::tr(title), detail)
+}
+
+fn refresh_macro_steps(ui: &MainWindow) {
+    let steps = macro_lines(&ui.get_action_value())
+        .iter()
+        .map(|line| {
+            let (title, detail) = macro_step_view(line);
+            MacroStep {
+                title: title.into(),
+                detail: detail.into(),
+            }
+        })
+        .collect::<Vec<_>>();
+    ui.set_macro_steps(slint::ModelRc::new(slint::VecModel::from(steps)));
+}
+
+fn action_kind_label(kind: &str) -> &'static str {
+    match kind {
+        ACTION_HOTKEY | ACTION_MACRO => "Keys and macro",
+        ACTION_VOLUME => "Volume",
+        ACTION_MEDIA => "Media",
+        ACTION_TOGGLE => "Toggle",
+        ACTION_DISCORD => "Discord",
+        _ => "Disabled",
+    }
+}
+
+fn display_kind_label(kind: &str) -> &'static str {
+    match kind {
+        DISPLAY_TEXT => "Text",
+        DISPLAY_IMAGE => "Image",
+        DISPLAY_VOLUME => "Volume bar",
+        DISPLAY_MEDIA => "Media info",
+        DISPLAY_DISCORD => "Discord status",
+        _ => "None",
+    }
+}
+
+fn splash_mode_label(mode: &str) -> &'static str {
+    match mode {
+        splash::SPLASH_MODE_TEXT => "Clock and date text",
+        splash::SPLASH_MODE_CLOCK => "Big clock",
+        splash::SPLASH_MODE_DATE_TIME => "Date and time",
+        splash::SPLASH_MODE_CUSTOM => "Custom template",
+        _ => "Static image",
+    }
+}
+
+/// English names of volume, media and Discord actions and of small splash options.
+fn value_label(value: &str) -> &'static str {
+    match value {
+        "volume_up" => "Volume up",
+        "volume_down" => "Volume down",
+        "volume_mute" => "Mute",
+        "media_play_pause" => "Play / pause",
+        "media_next" => "Next track",
+        "media_previous" => "Previous track",
+        "media_stop" => "Stop",
+        "discord-mute" => "Mute microphone",
+        "discord-deafen" => "Deafen",
+        "discord-agc" => "Automatic gain control",
+        "discord-echo" => "Echo cancellation",
+        "discord-noise" => "Noise suppression",
+        "discord-qos" => "Quality of service priority",
+        "discord-silence" => "Silence warning",
+        "discord-ptt" => "Push to talk",
+        "discord-volume-up" => "Microphone volume up",
+        "discord-volume-down" => "Microphone volume down",
+        "discord-output-up" => "Output volume up",
+        "discord-output-down" => "Output volume down",
+        "left" => "Left",
+        "center" => "Center",
+        "both" => "Line and dots",
+        "line" => "Line",
+        "dots" => "Dots",
+        _ => "?",
+    }
+}
+
 fn model(values: Vec<SharedString>) -> slint::ModelRc<SharedString> {
     slint::ModelRc::new(slint::VecModel::from(values))
 }
@@ -1235,6 +1633,27 @@ fn create_tray() -> Result<tray_icon::TrayIcon, Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macro_lines_read_as_steps() {
+        i18n::set_app_language(i18n::Language::English);
+        assert_eq!(keys_label("ctrl+shift+a"), "Ctrl + Shift + A");
+        let steps: Vec<_> =
+            macro_lines("hotkey: ctrl+c\n\nsleep: 1s\ntext: hi\ndisplay: A|B\nclear_display")
+                .iter()
+                .map(|line| macro_step_view(line))
+                .collect();
+        assert_eq!(
+            steps,
+            [
+                ("Press keys".into(), "Ctrl + C".into()),
+                ("Wait".into(), "1000 ms".into()),
+                ("Type text".into(), "\"hi\"".into()),
+                ("Show on screen".into(), "A | B".into()),
+                ("Clear screen".into(), String::new()),
+            ]
+        );
+    }
 
     #[test]
     #[ignore = "Live desktop lifecycle check; requires KEYCORUSTED_LIVE_PORT and an available Windows desktop"]

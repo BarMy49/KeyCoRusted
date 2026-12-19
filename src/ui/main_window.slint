@@ -1,5 +1,6 @@
 import {
     ComboBox,
+    SpinBox,
     LineEdit,
     TextEdit,
     ScrollView,
@@ -7,6 +8,27 @@ import {
 
 // Design tokens. Every colour and size used by the window comes from here,
 // so the look can be tuned in one place.
+/// Lets a ChoiceBox find the position of its value; implemented in Rust.
+export global Choices {
+    pure callback index-of([string], string) -> int;
+}
+
+/// A ComboBox that shows translated `model` labels but reads and writes `value` as one of the
+/// matching untranslated `ids`.
+component ChoiceBox inherits ComboBox {
+    in property <[string]> ids;
+    in-out property <string> value;
+    callback picked(string);
+
+    init => { self.current-index = Choices.index-of(self.ids, self.value); }
+    changed value => { self.current-index = Choices.index-of(self.ids, self.value); }
+    changed ids => { self.current-index = Choices.index-of(self.ids, self.value); }
+    selected => {
+        root.value = root.ids[self.current-index];
+        root.picked(root.value);
+    }
+}
+
 global Theme {
     out property <color> bg: #0e0f12;
     out property <color> surface: #16181d;
@@ -243,13 +265,14 @@ component KeyButton {
     in-out property <int> key-num;
     in-out property <bool> pressed;
     callback clicked();
+    in property <length> size: 74px;
 
-    width: 74px;
-    height: 74px;
+    width: root.size;
+    height: root.size;
     horizontal-stretch: 0;
     vertical-stretch: 0;
     accessible-role: button;
-    accessible-label: "Key " + root.key-num;
+    accessible-label: @tr("Key {}", root.key-num);
 
     property <bool> down: root.pressed || touch.pressed;
     property <length> travel: 3px;
@@ -356,7 +379,7 @@ component EncoderDisplay {
         EncoderPad {
             width: (root.width - knob.width - 24px) / 2;
             glyph: "\u{25c0}";
-            hint: "Turn left";
+            hint: @tr("Turn left");
             step-label: root.step-label;
             active: root.direction == "ccw";
             clicked => { root.ccw-clicked(); }
@@ -371,7 +394,7 @@ component EncoderDisplay {
             border-color: root.btn-pressed ? Theme.accent-line : (knob-touch.has-hover ? Theme.border-strong : Theme.border);
             background: @linear-gradient(160deg, #2a2e37 0%, #16181d 100%);
             accessible-role: button;
-            accessible-label: "Encoder button";
+            accessible-label: @tr("Encoder button");
 
             Rectangle {
                 width: 58px;
@@ -402,7 +425,7 @@ component EncoderDisplay {
         EncoderPad {
             width: (root.width - knob.width - 24px) / 2;
             glyph: "\u{25b6}";
-            hint: "Turn right";
+            hint: @tr("Turn right");
             step-label: root.step-label;
             active: root.direction == "cw";
             clicked => { root.cw-clicked(); }
@@ -443,41 +466,6 @@ component Card {
             }
 
             @children
-        }
-    }
-}
-
-component DetailRow {
-    in property <string> label;
-    in property <string> value;
-    in property <string> extra;
-
-    vertical-stretch: 0;
-
-    HorizontalLayout {
-        spacing: 16px;
-
-        Text {
-            text: root.label;
-            color: Theme.text-muted;
-            font-size: Theme.font-md;
-            width: 96px;
-        }
-
-        Text {
-            text: root.value;
-            color: Theme.text;
-            font-size: Theme.font-md;
-            wrap: word-wrap;
-            horizontal-stretch: 1;
-        }
-
-        if root.extra != "": Text {
-            text: root.extra;
-            color: Theme.text-subtle;
-            font-size: Theme.font-sm;
-            horizontal-alignment: end;
-            horizontal-stretch: 0;
         }
     }
 }
@@ -581,6 +569,228 @@ component TabBar {
     }
 }
 
+/// A display response picker with its value editor: text lines, an image path, or a caption
+/// for the responses that need no value.
+component ResponseEditor inherits Field {
+    in property <[string]> kinds;
+    in property <[string]> kind-labels;
+    in-out property <string> kind;
+    in-out property <string> value;
+    callback browse();
+
+    ChoiceBox {
+        ids: root.kinds;
+        model: root.kind-labels;
+        value <=> root.kind;
+    }
+
+    if root.kind == "text": TextEdit {
+        text <=> root.value;
+        font-family: Theme.mono;
+        font-size: Theme.font-md;
+        min-height: 56px;
+    }
+
+    if root.kind == "image": HorizontalLayout {
+        spacing: 8px;
+
+        LineEdit {
+            text <=> root.value;
+            placeholder-text: @tr("Image path");
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            ActionButton {
+                text: @tr("Browse…");
+                clicked => { root.browse(); }
+            }
+        }
+    }
+
+    if root.kind == "volume_bar": Caption {
+        text: @tr("Shows the current system volume bar.");
+        font-size: Theme.font-sm;
+    }
+
+    if root.kind == "media_info": Caption {
+        text: @tr("Shows the currently playing media.");
+        font-size: Theme.font-sm;
+    }
+
+    if root.kind == "discord_status": Caption {
+        text: @tr("Shows your current Discord mute and deafen state.");
+        font-size: Theme.font-sm;
+    }
+}
+
+component StepButton {
+    in property <string> glyph;
+    in property <string> hint;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 28px;
+    height: 28px;
+    accessible-role: button;
+    accessible-label: root.hint;
+
+    Rectangle {
+        border-radius: Theme.radius-sm;
+        background: touch.has-hover && root.enabled ? Theme.hover : transparent;
+
+        Text {
+            text: root.glyph;
+            font-family: Theme.symbols;
+            font-size: Theme.font-sm;
+            color: root.enabled ? Theme.text-muted : Theme.border-strong;
+        }
+
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+/// One step of a macro, as the step list shows it.
+export struct MacroStep {
+    title: string,
+    detail: string,
+}
+
+/// A macro drawn as a chain of numbered nodes, from the input at the top down to the last step.
+component MacroFlow {
+    in property <[MacroStep]> steps;
+    callback remove(int);
+    callback move(int, int);
+
+    VerticalLayout {
+        spacing: 0px;
+
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                background: Theme.accent-soft;
+                border-width: 1px;
+                border-color: Theme.accent-line;
+
+                Text {
+                    text: "\u{25b6}";
+                    font-family: Theme.symbols;
+                    color: Theme.accent;
+                    font-size: Theme.font-xs;
+                }
+            }
+
+            Text {
+                text: @tr("When the input fires");
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                vertical-alignment: center;
+            }
+        }
+
+        for step[index] in root.steps: VerticalLayout {
+            spacing: 0px;
+
+            // Connector from the node above.
+            HorizontalLayout {
+                alignment: start;
+                height: 14px;
+
+                Rectangle { width: 13px; }
+                Rectangle { width: 2px; background: Theme.border-strong; }
+            }
+
+            Rectangle {
+                border-radius: Theme.radius;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                background: Theme.raised;
+
+                HorizontalLayout {
+                    padding: 8px;
+                    padding-left: 0px;
+                    spacing: 10px;
+
+                    Rectangle {
+                        width: 28px;
+
+                        Rectangle {
+                            x: 0px;
+                            width: 28px;
+                            height: 28px;
+                            border-radius: 14px;
+                            background: Theme.accent;
+
+                            Text {
+                                text: index + 1;
+                                color: Theme.accent-ink;
+                                font-size: Theme.font-sm;
+                                font-weight: 700;
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+
+                        Text {
+                            text: step.title;
+                            color: Theme.text;
+                            font-size: Theme.font-md;
+                            font-weight: 600;
+                        }
+
+                        if step.detail != "": Text {
+                            text: step.detail;
+                            color: Theme.text-muted;
+                            font-family: Theme.mono;
+                            font-size: Theme.font-sm;
+                            overflow: elide;
+                        }
+                    }
+
+                    StepButton {
+                        glyph: "\u{25b2}";
+                        hint: @tr("Move up");
+                        enabled: index > 0;
+                        clicked => { root.move(index, -1); }
+                    }
+
+                    StepButton {
+                        glyph: "\u{25bc}";
+                        hint: @tr("Move down");
+                        enabled: index < root.steps.length - 1;
+                        clicked => { root.move(index, 1); }
+                    }
+
+                    StepButton {
+                        glyph: "\u{2715}";
+                        hint: @tr("Remove step");
+                        clicked => { root.remove(index); }
+                    }
+                }
+            }
+        }
+
+        if root.steps.length == 0: Caption {
+            text: @tr("No steps yet. Add the first one below.");
+            font-size: Theme.font-sm;
+        }
+    }
+}
+
 component MonoEdit inherits TextEdit {
     font-size: Theme.font-md;
     font-family: Theme.mono;
@@ -591,10 +801,26 @@ export component MainWindow inherits Window {
     icon: @image-url("icon_win.png");
     preferred-width: 1080px;
     preferred-height: 670px;
-    min-width: 1080px;
-    min-height: 670px;
-    max-width: 1080px;
-    max-height: 670px;
+    min-width: 960px;
+    min-height: 560px;
+
+    // The device panel scales with the window: keys grow with the height, limited so the
+    // panel takes at most about a third of the width.
+    // Set from size-change handlers, not a binding: the panel's size feeds the window's own
+    // layout, so binding it to the window size would be a loop.
+    property <length> key-size: 74px;
+    property <length> oled-height: root.key-size * 1.57;
+    property <length> actions-list-width: 250px;
+    function fit-to-window() {
+        root.key-size = clamp(
+            min((root.height - 304px) / 4.57, (root.width * 0.34 - 66px) / 4),
+            56px,
+            110px);
+        root.actions-list-width = clamp((root.width - root.key-size * 4 - 160px) * 0.36, 200px, 360px);
+    }
+    init => { root.fit-to-window(); }
+    changed width => { root.fit-to-window(); }
+    changed height => { root.fit-to-window(); }
 
     background: Theme.bg;
     default-font-size: Theme.font-md;
@@ -607,13 +833,6 @@ export component MainWindow inherits Window {
     in-out property <bool> device-busy: false;
     in-out property <string> encoder-step-label: "";
 
-    in-out property <string> device-name: "Not detected";
-    in-out property <string> device-protocol: "Waiting for firmware metadata";
-    in-out property <string> device-display-details: "Display information unavailable";
-    in-out property <string> device-matrix-details: "Matrix information unavailable";
-    in-out property <string> device-encoder-details: "Encoder information unavailable";
-    in-out property <string> device-info-note: "Connect to read firmware and hardware details.";
-    in-out property <bool> device-info-warning: false;
 
     changed port-index => {
         if root.port-index >= 0 && root.port-index < root.port-list.length {
@@ -644,35 +863,60 @@ export component MainWindow inherits Window {
     in-out property <string> splash-status: "No splash loaded";
 
     in-out property <[string]> action-events;
+    in-out property <[string]> action-events-labels;
     in-out property <string> action-event: "";
     in-out property <[string]> action-kinds;
+    in-out property <[string]> action-kinds-labels;
     in-out property <string> action-kind: "";
     in-out property <string> action-value: "";
     in-out property <[string]> volume-values;
+    in-out property <[string]> volume-values-labels;
     in-out property <string> volume-value: "";
     in-out property <[string]> media-values;
+    in-out property <[string]> media-values-labels;
     in-out property <string> media-value: "";
     in-out property <string> toggle-action-on: "";
     in-out property <string> toggle-action-off: "";
     in-out property <string> toggle-image-on: "";
     in-out property <string> toggle-image-off: "";
+    in-out property <string> toggle-display-on: "none";
+    in-out property <string> toggle-display-on-value: "";
+    in-out property <string> toggle-display-off: "none";
+    in-out property <string> toggle-display-off-value: "";
     in-out property <[string]> available-keys;
     in-out property <string> selected-key: "";
+    in-out property <[MacroStep]> macro-steps;
+    in-out property <[string]> macro-step-kinds;
+    in-out property <[string]> macro-step-kinds-labels;
+    in-out property <string> new-step-kind: "hotkey";
+    in-out property <string> new-step-keys: "";
+    in-out property <string> new-step-keys-label: "";
+    in-out property <string> new-step-text: "";
+    in-out property <int> new-step-wait: 100;
 
     in-out property <[string]> display-kinds;
+    in-out property <[string]> display-kinds-labels;
     in-out property <string> display-kind: "";
     in-out property <string> display-value: "";
 
     in-out property <[string]> discord-values;
+    in-out property <[string]> discord-values-labels;
     in-out property <string> discord-value: "";
+    in-out property <string> discord-response: "Default";
+    property <bool> discord-value-has-state: root.discord-value != "discord-volume-up"
+        && root.discord-value != "discord-volume-down"
+        && root.discord-value != "discord-output-up"
+        && root.discord-value != "discord-output-down";
 
     in-out property <bool> presence-enabled: false;
     in-out property <string> presence-client-id: "";
+    in-out property <string> presence-client-secret: "";
     in-out property <bool> presence-show-volume: true;
     in-out property <bool> presence-show-media: true;
     in-out property <bool> presence-show-toggles: true;
 
     in-out property <[string]> splash-modes;
+    in-out property <[string]> splash-modes-labels;
     in-out property <string> splash-mode: "";
     in-out property <string> splash-interval: "";
     in-out property <string> splash-idle: "";
@@ -680,7 +924,12 @@ export component MainWindow inherits Window {
     in-out property <string> splash-font-size: "";
     in-out property <string> splash-line-spacing: "";
     in-out property <[string]> splash-alignments;
+    in-out property <[string]> splash-alignments-labels;
     in-out property <string> splash-alignment: "";
+    in-out property <[string]> splash-seconds-styles;
+    in-out property <[string]> splash-seconds-styles-labels;
+    in-out property <string> splash-seconds-style: "both";
+    in-out property <bool> splash-blink-colon: false;
 
     in-out property <[string]> log-lines;
 
@@ -689,6 +938,11 @@ export component MainWindow inherits Window {
 
     in-out property <bool> connect-on-start: true;
     in-out property <bool> start-minimized: false;
+    in-out property <[string]> screen-languages;
+    in-out property <int> screen-language-index: 0;
+    in-out property <[string]> date-formats;
+    in-out property <int> date-format-index: 0;
+    in-out property <string> locale-preview: "";
 
     // Which page of the right-hand panel is showing (0 actions, 1 settings, 2 log).
     in-out property <int> current-tab: 0;
@@ -704,9 +958,15 @@ export component MainWindow inherits Window {
     callback test-action();
     callback clear-action();
     callback insert-key();
+    callback add-macro-step();
+    callback remove-macro-step(int);
+    callback move-macro-step(int, int);
     callback browse-display-image();
     callback browse-toggle-image-on();
     callback browse-toggle-image-off();
+    callback browse-toggle-display-on();
+    callback browse-toggle-display-off();
+    callback splash-image-chosen(string);
 
     callback action-event-changed(string);
     callback action-kind-changed(string);
@@ -788,7 +1048,7 @@ export component MainWindow inherits Window {
                     }
 
                     Text {
-                        text: "Device control";
+                        text: @tr("Device control");
                         color: Theme.text-subtle;
                         font-size: Theme.font-sm;
                     }
@@ -804,7 +1064,7 @@ export component MainWindow inherits Window {
                         spacing: 8px;
 
                         Text {
-                            text: "Port";
+                            text: @tr("Port");
                             horizontal-stretch: 0;
                             color: Theme.text-muted;
                             font-size: Theme.font-md;
@@ -819,7 +1079,7 @@ export component MainWindow inherits Window {
 
                         IconButton {
                             text: "\u{21bb}";
-                            tooltip: "Refresh ports";
+                            tooltip: @tr("Refresh ports");
                             clicked => { root.refresh-ports(); }
                         }
                     }
@@ -830,7 +1090,7 @@ export component MainWindow inherits Window {
 
                     ActionButton {
                         min-width: 112px;
-                        text: root.connected ? "Disconnect" : "Connect";
+                        text: root.connected ? @tr("Disconnect") : @tr("Connect");
                         primary: !root.connected;
                         clicked => { root.toggle-connection(); }
                     }
@@ -862,7 +1122,7 @@ export component MainWindow inherits Window {
 
             // Left: live device preview
             left-panel := Rectangle {
-                width: 362px;
+                width: root.key-size * 4 + 66px;
                 horizontal-stretch: 0;
                 border-radius: Theme.radius-lg;
                 border-width: 1px;
@@ -877,7 +1137,7 @@ export component MainWindow inherits Window {
                         vertical-stretch: 0;
 
                         Text {
-                            text: "Device";
+                            text: @tr("Device");
                             color: Theme.text;
                             font-size: Theme.font-lg;
                             font-weight: 600;
@@ -900,7 +1160,7 @@ export component MainWindow inherits Window {
                             }
 
                             Text {
-                                text: root.device-busy ? "Game mode" : (root.connected ? "Live" : "Offline");
+                                text: root.device-busy ? @tr("Game mode") : (root.connected ? @tr("Live") : @tr("Offline"));
                                 color: root.status-tone;
                                 font-size: Theme.font-sm;
                                 font-weight: 600;
@@ -911,7 +1171,7 @@ export component MainWindow inherits Window {
 
                     // OLED screen
                     Rectangle {
-                        height: 116px;
+                        height: root.oled-height;
                         vertical-stretch: 0;
                         border-radius: Theme.radius-lg;
                         border-width: 1px;
@@ -948,24 +1208,28 @@ export component MainWindow inherits Window {
 
                             key-1 := KeyButton {
                                 key-num: 1;
+                                size: root.key-size;
                                 pressed: root.key-1-pressed;
                                 clicked => { root.key-clicked(1); }
                             }
 
                             key-2 := KeyButton {
                                 key-num: 2;
+                                size: root.key-size;
                                 pressed: root.key-2-pressed;
                                 clicked => { root.key-clicked(2); }
                             }
 
                             key-3 := KeyButton {
                                 key-num: 3;
+                                size: root.key-size;
                                 pressed: root.key-3-pressed;
                                 clicked => { root.key-clicked(3); }
                             }
 
                             key-4 := KeyButton {
                                 key-num: 4;
+                                size: root.key-size;
                                 pressed: root.key-4-pressed;
                                 clicked => { root.key-clicked(4); }
                             }
@@ -977,24 +1241,28 @@ export component MainWindow inherits Window {
 
                             key-5 := KeyButton {
                                 key-num: 5;
+                                size: root.key-size;
                                 pressed: root.key-5-pressed;
                                 clicked => { root.key-clicked(5); }
                             }
 
                             key-6 := KeyButton {
                                 key-num: 6;
+                                size: root.key-size;
                                 pressed: root.key-6-pressed;
                                 clicked => { root.key-clicked(6); }
                             }
 
                             key-7 := KeyButton {
                                 key-num: 7;
+                                size: root.key-size;
                                 pressed: root.key-7-pressed;
                                 clicked => { root.key-clicked(7); }
                             }
 
                             key-8 := KeyButton {
                                 key-num: 8;
+                                size: root.key-size;
                                 pressed: root.key-8-pressed;
                                 clicked => { root.key-clicked(8); }
                             }
@@ -1006,24 +1274,28 @@ export component MainWindow inherits Window {
 
                             key-9 := KeyButton {
                                 key-num: 9;
+                                size: root.key-size;
                                 pressed: root.key-9-pressed;
                                 clicked => { root.key-clicked(9); }
                             }
 
                             key-10 := KeyButton {
                                 key-num: 10;
+                                size: root.key-size;
                                 pressed: root.key-10-pressed;
                                 clicked => { root.key-clicked(10); }
                             }
 
                             key-11 := KeyButton {
                                 key-num: 11;
+                                size: root.key-size;
                                 pressed: root.key-11-pressed;
                                 clicked => { root.key-clicked(11); }
                             }
 
                             key-12 := KeyButton {
                                 key-num: 12;
+                                size: root.key-size;
                                 pressed: root.key-12-pressed;
                                 clicked => { root.key-clicked(12); }
                             }
@@ -1059,7 +1331,7 @@ export component MainWindow inherits Window {
                         vertical-stretch: 0;
 
                         tabs := TabBar {
-                            tabs: ["Actions", "Settings", "Activity log"];
+                            tabs: [@tr("Actions"), @tr("Settings"), @tr("Activity log")];
                             current <=> root.current-tab;
                         }
 
@@ -1094,96 +1366,232 @@ export component MainWindow inherits Window {
                                             spacing: 12px;
 
                                             Field {
-                                                label: "Input";
+                                                label: @tr("Input");
                                                 horizontal-stretch: 1;
 
-                                                ComboBox {
-                                                    model: root.action-events;
-                                                    current-value <=> root.action-event;
-                                                    selected(value) => {
+                                                ChoiceBox {
+                                                    ids: root.action-events;
+                                                    model: root.action-events-labels;
+                                                    value <=> root.action-event;
+                                                    picked(value) => {
                                                         root.action-event-changed(value);
                                                     }
                                                 }
                                             }
 
                                             Field {
-                                                label: "Response";
+                                                label: @tr("Response");
                                                 horizontal-stretch: 1;
 
-                                                ComboBox {
-                                                    model: root.action-kinds;
-                                                    current-value <=> root.action-kind;
-                                                    selected(value) => {
+                                                ChoiceBox {
+                                                    ids: root.action-kinds;
+                                                    model: root.action-kinds-labels;
+                                                    value <=> root.action-kind;
+                                                    picked(value) => {
                                                         root.action-kind-changed(value);
                                                     }
                                                 }
                                             }
                                         }
 
-                                        if root.action-kind == "hotkey": Field {
-                                            label: "Hotkey";
+                                        if root.action-kind == "macro" || root.action-kind == "hotkey": Field {
+                                            label: @tr("Steps");
 
-                                            MonoEdit {
-                                                text <=> root.action-value;
-                                                min-height: 56px;
+                                            MacroFlow {
+                                                steps: root.macro-steps;
+                                                remove(index) => { root.remove-macro-step(index); }
+                                                move(index, delta) => { root.move-macro-step(index, delta); }
                                             }
+                                        }
+
+                                        if root.action-kind == "macro" || root.action-kind == "hotkey": Rectangle {
+                                            border-radius: Theme.radius;
+                                            border-width: 1px;
+                                            border-color: Theme.border;
+                                            background: Theme.surface;
+
+                                            VerticalLayout {
+                                                padding: 12px;
+                                                spacing: 10px;
+
+                                                SectionLabel { label: @tr("Add a step"); }
+
+                                                ChoiceBox {
+                                                    ids: root.macro-step-kinds;
+                                                    model: root.macro-step-kinds-labels;
+                                                    value <=> root.new-step-kind;
+                                                }
+
+                                                if root.new-step-kind == "hotkey": VerticalLayout {
+                                                    spacing: 8px;
+
+                                                    Rectangle {
+                                                        min-height: 34px;
+                                                        border-radius: Theme.radius-sm;
+                                                        background: Theme.well;
+
+                                                        Text {
+                                                            x: 10px;
+                                                            text: root.new-step-keys == "" ? @tr("Pick keys below, in the order they are held") : root.new-step-keys-label;
+                                                            color: root.new-step-keys == "" ? Theme.text-subtle : Theme.text;
+                                                            font-family: Theme.mono;
+                                                            font-size: Theme.font-md;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+
+                                                    HorizontalLayout {
+                                                        spacing: 8px;
+
+                                                        ComboBox {
+                                                            horizontal-stretch: 1;
+                                                            model: root.available-keys;
+                                                            current-value <=> root.selected-key;
+                                                        }
+
+                                                        ActionButton {
+                                                            text: @tr("Add key");
+                                                            clicked => { root.insert-key(); }
+                                                        }
+
+                                                        ActionButton {
+                                                            text: @tr("Clear");
+                                                            clicked => { root.new-step-keys = ""; root.new-step-keys-label = ""; }
+                                                        }
+                                                    }
+                                                }
+
+                                                if root.new-step-kind == "text": LineEdit {
+                                                    text <=> root.new-step-text;
+                                                    placeholder-text: @tr("Text to type");
+                                                }
+
+                                                if root.new-step-kind == "display": LineEdit {
+                                                    text <=> root.new-step-text;
+                                                    placeholder-text: @tr("Screen lines, separated by |");
+                                                }
+
+                                                if root.new-step-kind == "wait": HorizontalLayout {
+                                                    spacing: 8px;
+
+                                                    SpinBox {
+                                                        horizontal-stretch: 1;
+                                                        minimum: 0;
+                                                        maximum: 600000;
+                                                        step-size: 50;
+                                                        value <=> root.new-step-wait;
+                                                    }
+
+                                                    Text {
+                                                        text: "ms";
+                                                        color: Theme.text-muted;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+
+                                                HorizontalLayout {
+                                                    alignment: start;
+
+                                                    ActionButton {
+                                                        text: @tr("Add step");
+                                                        primary: true;
+                                                        clicked => { root.add-macro-step(); }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if root.action-kind == "volume": Field {
+                                            label: @tr("Volume action");
+
+                                            ChoiceBox {
+                                                ids: root.volume-values;
+                                                model: root.volume-values-labels;
+                                                value <=> root.volume-value;
+                                            }
+                                        }
+
+                                        if root.action-kind == "media": Field {
+                                            label: @tr("Media action");
+
+                                            ChoiceBox {
+                                                ids: root.media-values;
+                                                model: root.media-values-labels;
+                                                value <=> root.media-value;
+                                            }
+                                        }
+
+                                        if root.action-kind == "discord": Field {
+                                            label: @tr("Discord action");
+
+                                            ChoiceBox {
+                                                ids: root.discord-values;
+                                                model: root.discord-values-labels;
+                                                value <=> root.discord-value;
+                                            }
+                                        }
+
+                                        if root.action-kind == "discord": Field {
+                                            label: @tr("Screen response");
+
+                                            if root.discord-value-has-state: ChoiceBox {
+                                                ids: ["Default", "Custom images"];
+                                                model: [@tr("Default"), @tr("Custom images")];
+                                                value <=> root.discord-response;
+                                            }
+
+                                            Caption {
+                                                text: !root.discord-value-has-state
+                                                    ? @tr("Shows the new Discord volume once Discord confirms the change.")
+                                                    : root.discord-response == "Custom images"
+                                                        ? @tr("Shows your picture for the new state once Discord confirms the change. Use 128 × 32 high-contrast pictures; an empty field shows the default text.")
+                                                        : @tr("Shows MUTED, DEAFENED or UNMUTED (or the changed setting) once Discord confirms the change.");
+                                                font-size: Theme.font-sm;
+                                            }
+                                        }
+
+                                        if root.action-kind == "discord" && root.discord-value-has-state
+                                            && root.discord-response == "Custom images": Field {
+                                            label: @tr("Images");
 
                                             HorizontalLayout {
                                                 spacing: 8px;
 
-                                                ComboBox {
-                                                    horizontal-stretch: 1;
-                                                    model: root.available-keys;
-                                                    current-value <=> root.selected-key;
-                                                    selected(value) => {
-                                                        root.selected-key = value;
-                                                    }
+                                                LineEdit {
+                                                    text <=> root.toggle-image-on;
+                                                    placeholder-text: root.discord-value == "discord-mute" ? @tr("Image when muted (path)")
+                                                        : root.discord-value == "discord-deafen" ? @tr("Image when deafened (path)")
+                                                        : @tr("Image when on (path)");
                                                 }
 
                                                 VerticalLayout {
                                                     alignment: center;
 
                                                     ActionButton {
-                                                        text: "Insert key";
-                                                        clicked => { root.insert-key(); }
+                                                        text: @tr("Browse…");
+                                                        clicked => { root.browse-toggle-image-on(); }
                                                     }
                                                 }
                                             }
-                                        }
 
-                                        if root.action-kind == "macro": Field {
-                                            label: "Macro";
+                                            HorizontalLayout {
+                                                spacing: 8px;
 
-                                            MonoEdit {
-                                                text <=> root.action-value;
-                                                min-height: 120px;
-                                            }
-                                        }
+                                                LineEdit {
+                                                    text <=> root.toggle-image-off;
+                                                    placeholder-text: root.discord-value == "discord-mute" ? @tr("Image when unmuted (path)")
+                                                        : root.discord-value == "discord-deafen" ? @tr("Image when undeafened (path)")
+                                                        : @tr("Image when off (path)");
+                                                }
 
-                                        if root.action-kind == "volume": Field {
-                                            label: "Volume action";
+                                                VerticalLayout {
+                                                    alignment: center;
 
-                                            ComboBox {
-                                                model: root.volume-values;
-                                                current-value <=> root.volume-value;
-                                            }
-                                        }
-
-                                        if root.action-kind == "media": Field {
-                                            label: "Media action";
-
-                                            ComboBox {
-                                                model: root.media-values;
-                                                current-value <=> root.media-value;
-                                            }
-                                        }
-
-                                        if root.action-kind == "discord": Field {
-                                            label: "Discord action";
-
-                                            ComboBox {
-                                                model: root.discord-values;
-                                                current-value <=> root.discord-value;
+                                                    ActionButton {
+                                                        text: @tr("Browse…");
+                                                        clicked => { root.browse-toggle-image-off(); }
+                                                    }
+                                                }
                                             }
                                         }
 
@@ -1191,7 +1599,7 @@ export component MainWindow inherits Window {
                                             spacing: 16px;
 
                                             Field {
-                                                label: "Action when on";
+                                                label: @tr("Action when on");
 
                                                 MonoEdit {
                                                     text <=> root.toggle-action-on;
@@ -1200,7 +1608,7 @@ export component MainWindow inherits Window {
                                             }
 
                                             Field {
-                                                label: "Action when off";
+                                                label: @tr("Action when off");
 
                                                 MonoEdit {
                                                     text <=> root.toggle-action-off;
@@ -1208,56 +1616,48 @@ export component MainWindow inherits Window {
                                                 }
                                             }
 
-                                            Field {
-                                                label: "Images";
+                                            ResponseEditor {
+                                                label: @tr("Screen response when on");
+                                                kinds: root.display-kinds;
+                                                kind-labels: root.display-kinds-labels;
+                                                kind <=> root.toggle-display-on;
+                                                value <=> root.toggle-display-on-value;
+                                                browse => { root.browse-toggle-display-on(); }
+                                            }
 
-                                                HorizontalLayout {
-                                                    spacing: 8px;
-
-                                                    LineEdit {
-                                                        text <=> root.toggle-image-on;
-                                                        placeholder-text: "Image when on (path)";
-                                                    }
-
-                                                    VerticalLayout {
-                                                        alignment: center;
-
-                                                        ActionButton {
-                                                            text: "Browse…";
-                                                            clicked => { root.browse-toggle-image-on(); }
-                                                        }
-                                                    }
-                                                }
-
-                                                HorizontalLayout {
-                                                    spacing: 8px;
-
-                                                    LineEdit {
-                                                        text <=> root.toggle-image-off;
-                                                        placeholder-text: "Image when off (path)";
-                                                    }
-
-                                                    VerticalLayout {
-                                                        alignment: center;
-
-                                                        ActionButton {
-                                                            text: "Browse…";
-                                                            clicked => { root.browse-toggle-image-off(); }
-                                                        }
-                                                    }
-                                                }
+                                            ResponseEditor {
+                                                label: @tr("Screen response when off");
+                                                kinds: root.display-kinds;
+                                                kind-labels: root.display-kinds-labels;
+                                                kind <=> root.toggle-display-off;
+                                                value <=> root.toggle-display-off-value;
+                                                browse => { root.browse-toggle-display-off(); }
                                             }
                                         }
 
-                                        Divider { }
+                                        if root.action-kind == "volume" || root.action-kind == "media": Field {
+                                            label: @tr("Screen response");
 
-                                        Field {
-                                            label: "Display response";
+                                            Caption {
+                                                text: root.action-kind == "volume"
+                                                    ? @tr("Shows the current system volume bar.")
+                                                    : @tr("Shows the currently playing media.");
+                                                font-size: Theme.font-sm;
+                                            }
+                                        }
 
-                                            ComboBox {
-                                                model: root.display-kinds;
-                                                current-value <=> root.display-kind;
-                                                selected(value) => {
+                                        if root.action-kind != "volume" && root.action-kind != "media"
+                                            && root.action-kind != "discord" && root.action-kind != "toggle": Divider { }
+
+                                        if root.action-kind != "volume" && root.action-kind != "media"
+                                            && root.action-kind != "discord" && root.action-kind != "toggle": Field {
+                                            label: @tr("Display response");
+
+                                            ChoiceBox {
+                                                ids: root.display-kinds;
+                                                model: root.display-kinds-labels;
+                                                value <=> root.display-kind;
+                                                picked(value) => {
                                                     root.display-kind-changed(value);
                                                 }
                                             }
@@ -1272,26 +1672,31 @@ export component MainWindow inherits Window {
 
                                                 LineEdit {
                                                     text <=> root.display-value;
-                                                    placeholder-text: "Image path";
+                                                    placeholder-text: @tr("Image path");
                                                 }
 
                                                 VerticalLayout {
                                                     alignment: center;
 
                                                     ActionButton {
-                                                        text: "Browse…";
+                                                        text: @tr("Browse…");
                                                         clicked => { root.browse-display-image(); }
                                                     }
                                                 }
                                             }
 
                                             if root.display-kind == "volume_bar": Caption {
-                                                text: "Shows the current system volume bar.";
+                                                text: @tr("Shows the current system volume bar.");
                                                 font-size: Theme.font-sm;
                                             }
 
                                             if root.display-kind == "media_info": Caption {
-                                                text: "Shows the currently playing media.";
+                                                text: @tr("Shows the currently playing media.");
+                                                font-size: Theme.font-sm;
+                                            }
+
+                                            if root.display-kind == "discord_status": Caption {
+                                                text: @tr("Shows your Discord mute and deafen state once Discord confirms the change.");
                                                 font-size: Theme.font-sm;
                                             }
                                         }
@@ -1304,20 +1709,20 @@ export component MainWindow inherits Window {
 
                                     ActionButton {
                                         min-width: 88px;
-                                        text: "Save";
+                                        text: @tr("Save");
                                         primary: true;
                                         clicked => { root.save-action(); }
                                     }
 
                                     ActionButton {
                                         min-width: 72px;
-                                        text: "Test";
+                                        text: @tr("Test");
                                         clicked => { root.test-action(); }
                                     }
 
                                     ActionButton {
                                         min-width: 72px;
-                                        text: "Clear";
+                                        text: @tr("Clear");
                                         clicked => { root.clear-action(); }
                                     }
 
@@ -1327,7 +1732,7 @@ export component MainWindow inherits Window {
 
                             // Assigned actions list
                             Rectangle {
-                                width: 250px;
+                                width: root.actions-list-width;
                                 horizontal-stretch: 0;
                                 border-radius: Theme.radius-lg;
                                 border-width: 1px;
@@ -1342,7 +1747,7 @@ export component MainWindow inherits Window {
                                         vertical-stretch: 0;
 
                                         Text {
-                                            text: "Assigned actions";
+                                            text: @tr("Assigned actions");
                                             color: Theme.text;
                                             font-size: Theme.font-md;
                                             font-weight: 600;
@@ -1359,7 +1764,7 @@ export component MainWindow inherits Window {
                                     }
 
                                     if root.actions-model.length == 0: Caption {
-                                        text: "Nothing assigned yet. Pick an input, choose a response and press Save.";
+                                        text: @tr("Nothing assigned yet. Pick an input, choose a response and press Save.");
                                         font-size: Theme.font-sm;
                                         vertical-stretch: 1;
                                         vertical-alignment: top;
@@ -1432,20 +1837,20 @@ export component MainWindow inherits Window {
                                 alignment: start;
 
                                 Card {
-                                    title: "Startup and connection";
+                                    title: @tr("Startup and connection");
 
                                     HorizontalLayout {
                                         spacing: 28px;
                                         alignment: start;
 
                                         Switch {
-                                            text: "Connect on start";
+                                            text: @tr("Connect on start");
                                             checked <=> root.connect-on-start;
                                             toggled => { root.settings-changed(); }
                                         }
 
                                         Switch {
-                                            text: "Start minimized";
+                                            text: @tr("Start minimized");
                                             checked <=> root.start-minimized;
                                             toggled => { root.settings-changed(); }
                                         }
@@ -1453,86 +1858,92 @@ export component MainWindow inherits Window {
                                 }
 
                                 Card {
-                                    title: "Device details";
+                                    title: @tr("Language and date");
+                                    subtitle: @tr("The app window and the keypad screen use this language. The date format is used on every splash screen.");
 
-                                    VerticalLayout {
-                                        spacing: 10px;
+                                    HorizontalLayout {
+                                        spacing: 12px;
 
-                                        DetailRow {
-                                            label: "Firmware";
-                                            value: root.device-name;
-                                            extra: root.device-protocol;
+                                        Field {
+                                            label: @tr("Language");
+                                            horizontal-stretch: 1;
+
+                                            ComboBox {
+                                                model: root.screen-languages;
+                                                current-index <=> root.screen-language-index;
+                                                selected => { root.settings-changed(); }
+                                            }
                                         }
 
-                                        Divider { }
+                                        Field {
+                                            label: @tr("Date format");
+                                            horizontal-stretch: 1;
 
-                                        DetailRow {
-                                            label: "OLED";
-                                            value: root.device-display-details;
-                                        }
-
-                                        Divider { }
-
-                                        DetailRow {
-                                            label: "Key matrix";
-                                            value: root.device-matrix-details;
-                                        }
-
-                                        Divider { }
-
-                                        DetailRow {
-                                            label: "Encoder";
-                                            value: root.device-encoder-details;
+                                            ComboBox {
+                                                model: root.date-formats;
+                                                current-index <=> root.date-format-index;
+                                                selected => { root.settings-changed(); }
+                                            }
                                         }
                                     }
 
                                     Caption {
-                                        text: root.device-info-note;
-                                        color: root.device-info-warning ? Theme.warning : Theme.text-subtle;
+                                        text: root.locale-preview;
                                         font-size: Theme.font-sm;
                                     }
                                 }
 
                                 Card {
-                                    title: "Discord Rich Presence";
-                                    subtitle: "Voice actions require Discord RPC. Errors appear in the activity log; toggle states update after confirmation.";
+                                    title: @tr("Discord Rich Presence");
+                                    subtitle: @tr("Mute, deafen and other voice actions need the client secret: Discord asks you to authorize the app once. Progress and errors appear in the activity log.");
 
                                     Switch {
-                                        text: "Enable Rich Presence";
+                                        text: @tr("Enable Rich Presence");
                                         checked <=> root.presence-enabled;
                                         toggled => { root.presence-changed(); }
                                     }
 
                                     Field {
-                                        label: "Client ID";
+                                        label: @tr("Client ID");
 
                                         LineEdit {
                                             text <=> root.presence-client-id;
-                                            placeholder-text: "Discord application ID";
+                                            placeholder-text: @tr("Discord application ID");
                                             accepted => { root.presence-changed(); }
                                         }
                                     }
 
                                     Field {
-                                        label: "Show on profile";
+                                        label: @tr("Client secret");
+
+                                        LineEdit {
+                                            text <=> root.presence-client-secret;
+                                            input-type: password;
+                                            placeholder-text: @tr("OAuth2 client secret, for mute and deafen control");
+                                            accepted => { root.presence-changed(); }
+                                        }
+                                    }
+
+                                    Field {
+                                        label: @tr("Show on profile");
 
                                         HorizontalLayout {
                                             spacing: 24px;
 
                                             Switch {
-                                                text: "Volume";
+                                                text: @tr("Volume");
                                                 checked <=> root.presence-show-volume;
                                                 toggled => { root.presence-changed(); }
                                             }
 
                                             Switch {
-                                                text: "Media";
+                                                text: @tr("Media");
                                                 checked <=> root.presence-show-media;
                                                 toggled => { root.presence-changed(); }
                                             }
 
                                             Switch {
-                                                text: "Toggles";
+                                                text: @tr("Toggles");
                                                 checked <=> root.presence-show-toggles;
                                                 toggled => { root.presence-changed(); }
                                             }
@@ -1540,7 +1951,7 @@ export component MainWindow inherits Window {
                                             Rectangle { horizontal-stretch: 1; }
 
                                             ActionButton {
-                                                text: "Apply settings";
+                                                text: @tr("Apply settings");
                                                 primary: true;
                                                 clicked => { root.presence-changed(); }
                                             }
@@ -1549,24 +1960,25 @@ export component MainWindow inherits Window {
                                 }
 
                                 Card {
-                                    title: "Splash display";
-                                    subtitle: "What the OLED shows while the keypad is idle.";
+                                    title: @tr("Splash display");
+                                    subtitle: @tr("What the OLED shows while the keypad is idle.");
 
                                     HorizontalLayout {
                                         spacing: 12px;
 
                                         Field {
-                                            label: "Mode";
+                                            label: @tr("Mode");
                                             horizontal-stretch: 2;
 
-                                            ComboBox {
-                                                model: root.splash-modes;
-                                                current-value <=> root.splash-mode;
+                                            ChoiceBox {
+                                                ids: root.splash-modes;
+                                                model: root.splash-modes-labels;
+                                                value <=> root.splash-mode;
                                             }
                                         }
 
                                         Field {
-                                            label: "Update (s)";
+                                            label: @tr("Update (s)");
                                             horizontal-stretch: 1;
 
                                             LineEdit {
@@ -1575,7 +1987,7 @@ export component MainWindow inherits Window {
                                         }
 
                                         Field {
-                                            label: "Idle (s)";
+                                            label: @tr("Idle (s)");
                                             horizontal-stretch: 1;
 
                                             LineEdit {
@@ -1585,13 +1997,13 @@ export component MainWindow inherits Window {
                                     }
 
                                     if root.splash-mode == "static": Field {
-                                        label: "Static image";
+                                        label: @tr("Static image");
 
                                         HorizontalLayout {
                                             spacing: 12px;
 
                                             ActionButton {
-                                                text: "Load image…";
+                                                text: @tr("Load image…");
                                                 clicked => { root.load-splash-image(); }
                                             }
 
@@ -1609,7 +2021,7 @@ export component MainWindow inherits Window {
                                         spacing: 12px;
 
                                         Field {
-                                            label: "Font size (8–24)";
+                                            label: @tr("Font size (8–24)");
                                             horizontal-stretch: 1;
 
                                             LineEdit {
@@ -1618,7 +2030,7 @@ export component MainWindow inherits Window {
                                         }
 
                                         Field {
-                                            label: "Line spacing (0–8)";
+                                            label: @tr("Line spacing (0–8)");
                                             horizontal-stretch: 1;
 
                                             LineEdit {
@@ -1627,18 +2039,44 @@ export component MainWindow inherits Window {
                                         }
 
                                         Field {
-                                            label: "Alignment";
+                                            label: @tr("Alignment");
                                             horizontal-stretch: 1;
 
-                                            ComboBox {
-                                                model: root.splash-alignments;
-                                                current-value <=> root.splash-alignment;
+                                            ChoiceBox {
+                                                ids: root.splash-alignments;
+                                                model: root.splash-alignments-labels;
+                                                value <=> root.splash-alignment;
+                                            }
+                                        }
+                                    }
+
+                                    if root.splash-mode == "date_time": HorizontalLayout {
+                                        spacing: 24px;
+
+                                        Field {
+                                            label: @tr("Seconds shown as");
+                                            horizontal-stretch: 1;
+
+                                            ChoiceBox {
+                                                ids: root.splash-seconds-styles;
+                                                model: root.splash-seconds-styles-labels;
+                                                value <=> root.splash-seconds-style;
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: end;
+                                            horizontal-stretch: 1;
+
+                                            Switch {
+                                                text: @tr("Blinking colon");
+                                                checked <=> root.splash-blink-colon;
                                             }
                                         }
                                     }
 
                                     if root.splash-mode == "custom": Field {
-                                        label: "Template";
+                                        label: @tr("Template");
 
                                         MonoEdit {
                                             text <=> root.splash-template;
@@ -1646,7 +2084,7 @@ export component MainWindow inherits Window {
                                         }
 
                                         Caption {
-                                            text: "Placeholders: {time}, {time_short}, {date}, {date_short}, {weekday}";
+                                            text: @tr("Placeholders:") + " {time}, {time_short}, {date}, {date_short}, {weekday}, {weekday_short}, {month}";
                                             font-size: Theme.font-sm;
                                         }
                                     }
@@ -1656,13 +2094,13 @@ export component MainWindow inherits Window {
                                         alignment: start;
 
                                         ActionButton {
-                                            text: "Save splash settings";
+                                            text: @tr("Save splash settings");
                                             primary: true;
                                             clicked => { root.splash-save(); }
                                         }
 
                                         ActionButton {
-                                            text: "Preview";
+                                            text: @tr("Preview");
                                             clicked => { root.splash-preview(); }
                                         }
                                     }
@@ -1683,7 +2121,7 @@ export component MainWindow inherits Window {
                             background: Theme.well;
 
                             if root.log-lines.length == 0: Text {
-                                text: "No activity yet.";
+                                text: @tr("No activity yet.");
                                 color: Theme.text-subtle;
                                 font-size: Theme.font-md;
                                 horizontal-alignment: center;

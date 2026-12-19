@@ -47,12 +47,14 @@ pub const DISPLAY_TEXT: &str = "text";
 pub const DISPLAY_IMAGE: &str = "image";
 pub const DISPLAY_VOLUME: &str = "volume_bar";
 pub const DISPLAY_MEDIA: &str = "media_info";
+pub const DISPLAY_DISCORD: &str = "discord_status";
 pub const DISPLAY_TYPES: &[&str] = &[
     DISPLAY_NONE,
     DISPLAY_TEXT,
     DISPLAY_IMAGE,
     DISPLAY_VOLUME,
     DISPLAY_MEDIA,
+    DISPLAY_DISCORD,
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -67,6 +69,12 @@ pub struct Action {
     pub action_off: String,
     pub image_on: String,
     pub image_off: String,
+    /// A toggle's screen response after switching on: any display kind. Empty means the
+    /// older `image_on` picture (or nothing) is used.
+    pub display_on: String,
+    pub display_on_value: String,
+    pub display_off: String,
+    pub display_off_value: String,
 }
 
 impl Default for Action {
@@ -81,6 +89,10 @@ impl Default for Action {
             action_off: String::new(),
             image_on: String::new(),
             image_off: String::new(),
+            display_on: String::new(),
+            display_on_value: String::new(),
+            display_off: String::new(),
+            display_off_value: String::new(),
         }
     }
 }
@@ -91,6 +103,12 @@ impl Action {
             || !DISPLAY_TYPES.contains(&self.display.as_str())
         {
             return Err("Unknown action or display kind".into());
+        }
+        if [&self.display_on, &self.display_off]
+            .iter()
+            .any(|display| !display.is_empty() && !DISPLAY_TYPES.contains(&display.as_str()))
+        {
+            return Err("Unknown toggle display kind".into());
         }
         if self.kind == ACTION_DISCORD && !DISCORD_VALUES.contains(&self.value.as_str()) {
             return Err("Unknown Discord action".into());
@@ -106,6 +124,8 @@ impl Action {
             &self.display_value,
             &self.image_on,
             &self.image_off,
+            &self.display_on_value,
+            &self.display_off_value,
         ]
         .iter()
         .any(|value| value.len() > 65_536)
@@ -132,16 +152,33 @@ impl Action {
         if self.kind != ACTION_DISABLED && !self.value.trim().is_empty() {
             return true;
         }
-        if [DISPLAY_VOLUME, DISPLAY_MEDIA].contains(&self.display.as_str()) {
+        if [DISPLAY_VOLUME, DISPLAY_MEDIA, DISPLAY_DISCORD].contains(&self.display.as_str()) {
             return true;
         }
         self.display != DISPLAY_NONE && !self.display_value.trim().is_empty()
+    }
+
+    /// The screen response a toggle shows after switching to `state`, as (display kind, value).
+    pub fn toggle_display(&self, state: bool) -> (String, String) {
+        let (display, value, image) = if state {
+            (&self.display_on, &self.display_on_value, &self.image_on)
+        } else {
+            (&self.display_off, &self.display_off_value, &self.image_off)
+        };
+        if !display.is_empty() {
+            (display.clone(), value.clone())
+        } else if !image.trim().is_empty() {
+            (DISPLAY_IMAGE.into(), image.clone())
+        } else {
+            (DISPLAY_NONE.into(), String::new())
+        }
     }
 
     pub fn default_display_for_kind(kind: &str) -> &'static str {
         match kind {
             ACTION_VOLUME => DISPLAY_VOLUME,
             ACTION_MEDIA => DISPLAY_MEDIA,
+            ACTION_DISCORD => DISPLAY_DISCORD,
             _ => DISPLAY_NONE,
         }
     }
@@ -595,6 +632,64 @@ pub fn discord_voice_fields_for_steps(
     serde_json::json!({field: {"volume": (current + delta * steps as f64).clamp(0.0, max)}})
 }
 
+/// Mute and deafen as Discord reports them, when it has reported both.
+pub fn discord_voice_state(settings: &serde_json::Value) -> Option<(bool, bool)> {
+    Some((
+        settings.get("mute")?.as_bool()?,
+        settings.get("deaf")?.as_bool()?,
+    ))
+}
+
+/// OLED lines for the "discord_status" display response. Mute and deafen show the combined
+/// voice state; the other Discord actions show the setting they changed.
+pub fn discord_status_lines(
+    value: &str,
+    settings: &serde_json::Value,
+    locale: &crate::i18n::Locale,
+) -> Option<Vec<String>> {
+    let text = |key: &str| locale.text(key).to_owned();
+    let on_off = |state: bool| text(if state { "on" } else { "off" });
+    let lines = match value {
+        "discord-agc" | "discord-echo" | "discord-noise" | "discord-qos" | "discord-silence" => {
+            let label = match value {
+                "discord-agc" => "auto_gain",
+                "discord-echo" => "echo_cancel",
+                "discord-noise" => "noise_suppress",
+                "discord-qos" => "qos_priority",
+                _ => "silence_warning",
+            };
+            vec![text(label), on_off(discord_toggle_state(value, settings)?)]
+        }
+        "discord-ptt" => vec![
+            text("input_mode"),
+            text(if discord_toggle_state(value, settings)? {
+                "push_to_talk"
+            } else {
+                "voice_activity"
+            }),
+        ],
+        "discord-volume-up" | "discord-volume-down" => vec![
+            text("mic_volume"),
+            format!("{:.0}%", settings.pointer("/input/volume")?.as_f64()?),
+        ],
+        "discord-output-up" | "discord-output-down" => vec![
+            text("output_volume"),
+            format!("{:.0}%", settings.pointer("/output/volume")?.as_f64()?),
+        ],
+        _ => {
+            let (mute, deaf) = discord_voice_state(settings)?;
+            if deaf {
+                vec![text("deafened"), text("mic_sound_off")]
+            } else if mute {
+                vec![text("muted"), text("mic_off")]
+            } else {
+                vec![text("unmuted"), text("mic_on")]
+            }
+        }
+    };
+    Some(lines)
+}
+
 pub fn discord_toggle_state(value: &str, settings: &serde_json::Value) -> Option<bool> {
     let field = match value {
         "discord-mute" => "mute",
@@ -724,6 +819,77 @@ mod tests {
         assert_eq!(parse_delay("1.5s").unwrap(), 1500);
         assert_eq!(display_lines_from_value("ONE | TWO"), vec!["ONE", "TWO"]);
         assert_eq!(parse_hotkey("CTRL + shift,a"), vec!["ctrl", "shift", "a"]);
+    }
+
+    #[test]
+    fn toggle_display_uses_per_state_responses_and_falls_back_to_old_images() {
+        let mut action = Action {
+            kind: ACTION_TOGGLE.into(),
+            image_on: "on.png".into(),
+            ..Action::default()
+        };
+        assert_eq!(
+            action.toggle_display(true),
+            (DISPLAY_IMAGE.to_owned(), "on.png".to_owned())
+        );
+        assert_eq!(action.toggle_display(false).0, DISPLAY_NONE);
+        action.display_on = DISPLAY_TEXT.into();
+        action.display_on_value = "MIC | ON".into();
+        action.display_off = DISPLAY_VOLUME.into();
+        assert_eq!(action.toggle_display(true).1, "MIC | ON");
+        assert_eq!(action.toggle_display(false).0, DISPLAY_VOLUME);
+        assert!(action.validate().is_ok());
+        action.display_off = "sparkles".into();
+        assert!(action.validate().is_err());
+    }
+
+    #[test]
+    fn discord_status_lines_describe_the_confirmed_state() {
+        let state = |mute, deaf| json!({"mute":mute, "deaf":deaf, "input":{"volume":42.4}});
+        assert_eq!(
+            discord_status_lines(
+                "discord-deafen",
+                &state(true, true),
+                &crate::i18n::Locale::default()
+            )
+            .unwrap()[0],
+            "DEAFENED"
+        );
+        assert_eq!(
+            discord_status_lines(
+                "discord-mute",
+                &state(true, false),
+                &crate::i18n::Locale::default()
+            )
+            .unwrap()[0],
+            "MUTED"
+        );
+        assert_eq!(
+            discord_status_lines(
+                "discord-deafen",
+                &state(false, false),
+                &crate::i18n::Locale::default()
+            )
+            .unwrap()[0],
+            "UNMUTED"
+        );
+        assert_eq!(
+            discord_status_lines(
+                "discord-volume-up",
+                &state(false, false),
+                &crate::i18n::Locale::default()
+            )
+            .unwrap()[1],
+            "42%"
+        );
+        assert!(
+            discord_status_lines("discord-mute", &json!({}), &crate::i18n::Locale::default())
+                .is_none()
+        );
+        assert_eq!(
+            Action::default_display_for_kind(ACTION_DISCORD),
+            DISPLAY_DISCORD
+        );
     }
 
     #[test]

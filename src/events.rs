@@ -65,7 +65,6 @@ fn slot(event: &UiEvent) -> Option<String> {
     Some(match event {
         UiEvent::Log(_) => return None,
         UiEvent::Status { .. } => "status".into(),
-        UiEvent::DeviceInfo(_) => "device".into(),
         UiEvent::DeviceMode(_) => "mode".into(),
         UiEvent::KeyState { key, .. } => format!("key:{key}"),
         UiEvent::EncoderState { pressed, .. } => format!("encoder:{}", pressed.is_some()),

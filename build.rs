@@ -4,10 +4,15 @@ fn main() {
     let ui = std::path::Path::new("src/ui/main_window.slint");
     // The window is dark, so pin the std widgets to the dark Fluent style
     // instead of following the operating system's light/dark setting.
-    let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
+    // Window translations live in translations/<language>/LC_MESSAGES/keycorusted.po.
+    let config = slint_build::CompilerConfiguration::new()
+        .with_style("fluent-dark".into())
+        .with_bundled_translations("translations")
+        .with_default_translation_context(slint_build::DefaultTranslationContext::None);
     slint_build::compile_with_config(ui, config).expect("failed to compile the Pico Keypad Slint UI");
     println!("cargo:rerun-if-changed={}", ui.display());
     println!("cargo:rerun-if-changed=src/ui/icon_win.png");
+    println!("cargo:rerun-if-changed=translations");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_windows_icon();
