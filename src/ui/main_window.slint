@@ -668,6 +668,7 @@ export component MainWindow inherits Window {
 
     in-out property <bool> presence-enabled: false;
     in-out property <string> presence-client-id: "";
+    in-out property <string> presence-client-secret: "";
     in-out property <bool> presence-show-volume: true;
     in-out property <bool> presence-show-media: true;
     in-out property <bool> presence-show-toggles: true;
@@ -1294,6 +1295,11 @@ export component MainWindow inherits Window {
                                                 text: "Shows the currently playing media.";
                                                 font-size: Theme.font-sm;
                                             }
+
+                                            if root.display-kind == "discord_status": Caption {
+                                                text: "Shows your Discord mute and deafen state once Discord confirms the change.";
+                                                font-size: Theme.font-sm;
+                                            }
                                         }
                                     }
                                 }
@@ -1495,7 +1501,7 @@ export component MainWindow inherits Window {
 
                                 Card {
                                     title: "Discord Rich Presence";
-                                    subtitle: "Voice actions require Discord RPC. Errors appear in the activity log; toggle states update after confirmation.";
+                                    subtitle: "Mute, deafen and other voice actions need the client secret: Discord asks you to authorize the app once. Progress and errors appear in the activity log.";
 
                                     Switch {
                                         text: "Enable Rich Presence";
@@ -1509,6 +1515,17 @@ export component MainWindow inherits Window {
                                         LineEdit {
                                             text <=> root.presence-client-id;
                                             placeholder-text: "Discord application ID";
+                                            accepted => { root.presence-changed(); }
+                                        }
+                                    }
+
+                                    Field {
+                                        label: "Client secret";
+
+                                        LineEdit {
+                                            text <=> root.presence-client-secret;
+                                            input-type: password;
+                                            placeholder-text: "OAuth2 client secret, for mute and deafen control";
                                             accepted => { root.presence-changed(); }
                                         }
                                     }

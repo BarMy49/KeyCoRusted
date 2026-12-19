@@ -16,8 +16,8 @@ use tray_icon::{
 use crate::{
     actions::{
         self, ACTION_DISABLED, ACTION_DISCORD, ACTION_HOTKEY, ACTION_MACRO, ACTION_MEDIA,
-        ACTION_TOGGLE, ACTION_VOLUME, Action, DISCORD_VALUES, DISPLAY_IMAGE, DISPLAY_MEDIA,
-        DISPLAY_NONE, DISPLAY_TEXT, DISPLAY_VOLUME, MEDIA_VALUES, VOLUME_VALUES,
+        ACTION_TOGGLE, ACTION_VOLUME, Action, DISCORD_VALUES, DISPLAY_DISCORD, DISPLAY_IMAGE,
+        DISPLAY_MEDIA, DISPLAY_NONE, DISPLAY_TEXT, DISPLAY_VOLUME, MEDIA_VALUES, VOLUME_VALUES,
     },
     engine::{EngineCommand, EngineHandle, PortInfo, UiEvent},
     protocol::{DISPLAY_HEIGHT, DISPLAY_WIDTH, DeviceInfo},
@@ -226,6 +226,7 @@ fn initialize_window(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
     ui.set_display_kind(DISPLAY_NONE.into());
     ui.set_presence_enabled(settings.presence.enabled);
     ui.set_presence_client_id(settings.presence.client_id.into());
+    ui.set_presence_client_secret(settings.presence.client_secret.into());
     ui.set_presence_show_volume(settings.presence.show_volume);
     ui.set_presence_show_media(settings.presence.show_media);
     ui.set_presence_show_toggles(settings.presence.show_toggles);
@@ -337,6 +338,9 @@ fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
         } else if kind == ACTION_DISCORD {
             if window.get_discord_value().is_empty() {
                 window.set_discord_value(DISCORD_VALUES[0].into());
+            }
+            if window.get_display_kind() == DISPLAY_NONE {
+                window.set_display_kind(DISPLAY_DISCORD.into());
             }
         } else if kind == ACTION_MACRO && window.get_action_value().is_empty() {
             window.set_action_value(
@@ -540,6 +544,7 @@ fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
         let presence = PresenceSettings {
             enabled: window.get_presence_enabled(),
             client_id: window.get_presence_client_id().to_string(),
+            client_secret: window.get_presence_client_secret().trim().to_string(),
             show_volume: window.get_presence_show_volume(),
             show_media: window.get_presence_show_media(),
             show_toggles: window.get_presence_show_toggles(),
@@ -1115,6 +1120,7 @@ fn persist_settings(ui: &MainWindow, state: &Rc<RefCell<UiState>>, settings: App
             ui.set_start_minimized(previous.start_minimized);
             ui.set_presence_enabled(previous.presence.enabled);
             ui.set_presence_client_id(previous.presence.client_id.into());
+            ui.set_presence_client_secret(previous.presence.client_secret.into());
             ui.set_presence_show_volume(previous.presence.show_volume);
             ui.set_presence_show_media(previous.presence.show_media);
             ui.set_presence_show_toggles(previous.presence.show_toggles);

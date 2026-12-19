@@ -47,12 +47,14 @@ pub const DISPLAY_TEXT: &str = "text";
 pub const DISPLAY_IMAGE: &str = "image";
 pub const DISPLAY_VOLUME: &str = "volume_bar";
 pub const DISPLAY_MEDIA: &str = "media_info";
+pub const DISPLAY_DISCORD: &str = "discord_status";
 pub const DISPLAY_TYPES: &[&str] = &[
     DISPLAY_NONE,
     DISPLAY_TEXT,
     DISPLAY_IMAGE,
     DISPLAY_VOLUME,
     DISPLAY_MEDIA,
+    DISPLAY_DISCORD,
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -132,7 +134,7 @@ impl Action {
         if self.kind != ACTION_DISABLED && !self.value.trim().is_empty() {
             return true;
         }
-        if [DISPLAY_VOLUME, DISPLAY_MEDIA].contains(&self.display.as_str()) {
+        if [DISPLAY_VOLUME, DISPLAY_MEDIA, DISPLAY_DISCORD].contains(&self.display.as_str()) {
             return true;
         }
         self.display != DISPLAY_NONE && !self.display_value.trim().is_empty()
@@ -142,6 +144,7 @@ impl Action {
         match kind {
             ACTION_VOLUME => DISPLAY_VOLUME,
             ACTION_MEDIA => DISPLAY_MEDIA,
+            ACTION_DISCORD => DISPLAY_DISCORD,
             _ => DISPLAY_NONE,
         }
     }
@@ -595,6 +598,63 @@ pub fn discord_voice_fields_for_steps(
     serde_json::json!({field: {"volume": (current + delta * steps as f64).clamp(0.0, max)}})
 }
 
+/// Mute and deafen as Discord reports them, when it has reported both.
+pub fn discord_voice_state(settings: &serde_json::Value) -> Option<(bool, bool)> {
+    Some((
+        settings.get("mute")?.as_bool()?,
+        settings.get("deaf")?.as_bool()?,
+    ))
+}
+
+/// OLED lines for the "discord_status" display response. Mute and deafen show the combined
+/// voice state; the other Discord actions show the setting they changed.
+pub fn discord_status_lines(value: &str, settings: &serde_json::Value) -> Option<Vec<String>> {
+    let on_off = |state: bool| if state { "ON" } else { "OFF" }.to_owned();
+    let lines = match value {
+        "discord-agc" | "discord-echo" | "discord-noise" | "discord-qos" | "discord-silence" => {
+            let label = match value {
+                "discord-agc" => "AUTO GAIN",
+                "discord-echo" => "ECHO CANCEL",
+                "discord-noise" => "NOISE SUPPRESS",
+                "discord-qos" => "QOS PRIORITY",
+                _ => "SILENCE WARNING",
+            };
+            vec![
+                label.to_owned(),
+                on_off(discord_toggle_state(value, settings)?),
+            ]
+        }
+        "discord-ptt" => vec![
+            "INPUT MODE".to_owned(),
+            if discord_toggle_state(value, settings)? {
+                "PUSH TO TALK"
+            } else {
+                "VOICE ACTIVITY"
+            }
+            .to_owned(),
+        ],
+        "discord-volume-up" | "discord-volume-down" => vec![
+            "MIC VOLUME".to_owned(),
+            format!("{:.0}%", settings.pointer("/input/volume")?.as_f64()?),
+        ],
+        "discord-output-up" | "discord-output-down" => vec![
+            "OUTPUT VOLUME".to_owned(),
+            format!("{:.0}%", settings.pointer("/output/volume")?.as_f64()?),
+        ],
+        _ => {
+            let (mute, deaf) = discord_voice_state(settings)?;
+            if deaf {
+                vec!["DEAFENED".to_owned(), "MIC + SOUND OFF".to_owned()]
+            } else if mute {
+                vec!["MUTED".to_owned(), "MIC OFF".to_owned()]
+            } else {
+                vec!["UNMUTED".to_owned(), "MIC ON".to_owned()]
+            }
+        }
+    };
+    Some(lines)
+}
+
 pub fn discord_toggle_state(value: &str, settings: &serde_json::Value) -> Option<bool> {
     let field = match value {
         "discord-mute" => "mute",
@@ -724,6 +784,32 @@ mod tests {
         assert_eq!(parse_delay("1.5s").unwrap(), 1500);
         assert_eq!(display_lines_from_value("ONE | TWO"), vec!["ONE", "TWO"]);
         assert_eq!(parse_hotkey("CTRL + shift,a"), vec!["ctrl", "shift", "a"]);
+    }
+
+    #[test]
+    fn discord_status_lines_describe_the_confirmed_state() {
+        let state = |mute, deaf| json!({"mute":mute, "deaf":deaf, "input":{"volume":42.4}});
+        assert_eq!(
+            discord_status_lines("discord-deafen", &state(true, true)).unwrap()[0],
+            "DEAFENED"
+        );
+        assert_eq!(
+            discord_status_lines("discord-mute", &state(true, false)).unwrap()[0],
+            "MUTED"
+        );
+        assert_eq!(
+            discord_status_lines("discord-deafen", &state(false, false)).unwrap()[0],
+            "UNMUTED"
+        );
+        assert_eq!(
+            discord_status_lines("discord-volume-up", &state(false, false)).unwrap()[1],
+            "42%"
+        );
+        assert!(discord_status_lines("discord-mute", &json!({})).is_none());
+        assert_eq!(
+            Action::default_display_for_kind(ACTION_DISCORD),
+            DISPLAY_DISCORD
+        );
     }
 
     #[test]

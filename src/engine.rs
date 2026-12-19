@@ -14,11 +14,12 @@ use serde_json::{Value, json};
 
 use crate::{
     actions::{
-        ACTION_DISABLED, ACTION_DISCORD, ACTION_TOGGLE, Action, ActionRunner, DISPLAY_IMAGE,
-        DISPLAY_MEDIA, DISPLAY_NONE, DISPLAY_TEXT, DISPLAY_VOLUME, discord_toggle_state,
-        discord_voice_fields_for_steps, display_lines_from_value, event_id_from_message,
+        ACTION_DISABLED, ACTION_DISCORD, ACTION_TOGGLE, Action, ActionRunner, DISPLAY_DISCORD,
+        DISPLAY_IMAGE, DISPLAY_MEDIA, DISPLAY_NONE, DISPLAY_TEXT, DISPLAY_VOLUME,
+        discord_status_lines, discord_toggle_state, discord_voice_fields_for_steps,
+        discord_voice_state, display_lines_from_value, event_id_from_message,
     },
-    discord::DiscordSession,
+    discord::{AuthState, DiscordSession},
     events::UiEventSender,
     execution::{ActionWorker, Work, WorkerEvent},
     protocol::{self, DeviceInfo},
@@ -213,6 +214,11 @@ struct EngineActor {
     data_dir: PathBuf,
     in_splash_mode: bool,
     next_splash: Option<Instant>,
+    /// A Discord action that asked to show its result, and until when to wait for Discord's
+    /// confirmation.
+    discord_status_request: Option<(String, Instant)>,
+    /// Mute and deafen as last confirmed by Discord.
+    discord_voice_state: Option<(bool, bool)>,
     discord: Option<DiscordSession>,
     presence_settings: PresenceSettings,
     last_status_line: String,
@@ -266,6 +272,8 @@ impl EngineActor {
             data_dir,
             in_splash_mode: false,
             next_splash: None,
+            discord_status_request: None,
+            discord_voice_state: None,
             discord: None,
             presence_settings: app_settings.presence,
             last_status_line: String::new(),
@@ -890,17 +898,17 @@ impl EngineActor {
             return;
         };
         let text = match self.device_mode {
-            DeviceMode::Secret => "Built-in game mode active · hold Key 1 to return".to_owned(),
+            DeviceMode::Secret => "Built-in game mode active Â· hold Key 1 to return".to_owned(),
             DeviceMode::Normal if !self.device_responding => {
-                format!("Connected to {port} · waiting for firmware")
+                format!("Connected to {port} Â· waiting for firmware")
             }
             DeviceMode::Normal => match self
                 .device_info
                 .as_ref()
                 .and_then(|info| info.display_ready)
             {
-                Some(true) => format!("Connected to {port} · OLED ready"),
-                Some(false) => format!("Connected to {port} · OLED unavailable"),
+                Some(true) => format!("Connected to {port} Â· OLED ready"),
+                Some(false) => format!("Connected to {port} Â· OLED unavailable"),
                 None => format!("Connected to {port}"),
             },
         };
@@ -1120,7 +1128,11 @@ impl EngineActor {
             _ => discord_toggle_state(&value, &snapshot).is_some(),
         };
         if !known {
-            self.log("Discord voice settings are unavailable; check the connection and RPC authorization".into());
+            let reason = self.discord.as_ref().map_or_else(
+                || "Discord voice actions need Rich Presence turned on in Settings".to_owned(),
+                DiscordSession::voice_unavailable_reason,
+            );
+            self.log(format!("Discord voice action skipped: {reason}"));
             return;
         }
         let fields = discord_voice_fields_for_steps(&value, &snapshot, steps);
@@ -1141,7 +1153,12 @@ impl EngineActor {
         } else {
             &action.display
         };
-        self.apply_display(display, &action.display_value);
+        if display == DISPLAY_DISCORD {
+            // Shown once Discord confirms the change, so the OLED never shows a guess.
+            self.discord_status_request = Some((value, Instant::now() + Duration::from_secs(5)));
+        } else {
+            self.apply_display(display, &action.display_value);
+        }
         self.update_presence_activity();
     }
 
@@ -1199,6 +1216,14 @@ impl EngineActor {
             DISPLAY_IMAGE => self.send_image(value),
             DISPLAY_VOLUME => self.send_system_status(DISPLAY_VOLUME),
             DISPLAY_MEDIA => self.send_system_status(DISPLAY_MEDIA),
+            DISPLAY_DISCORD => {
+                let lines = self
+                    .discord
+                    .as_ref()
+                    .and_then(|client| discord_status_lines("discord-mute", &client.voice_settings))
+                    .unwrap_or_else(|| vec!["DISCORD".into(), "NOT SIGNED IN".into()]);
+                self.send_text(lines);
+            }
             _ => {}
         }
     }
@@ -1482,13 +1507,20 @@ impl EngineActor {
     fn apply_presence(&mut self, settings: PresenceSettings) {
         self.presence_settings = settings;
         let client_id = self.presence_settings.client_id.trim();
+        let client_secret = self.presence_settings.client_secret.trim();
         if self.presence_settings.enabled && !client_id.is_empty() {
-            if self
-                .discord
-                .as_ref()
-                .is_none_or(|client| client.client_id != client_id)
-            {
-                self.discord = Some(DiscordSession::new(client_id.to_owned()));
+            if self.discord.as_ref().is_none_or(|client| {
+                client.client_id != client_id
+                    || client.client_secret != client_secret
+                    || client.auth == AuthState::Unavailable
+            }) {
+                self.discord = Some(DiscordSession::with_auth(
+                    client_id.to_owned(),
+                    client_secret.to_owned(),
+                    Some(self.data_dir.join("discord_token.json")),
+                ));
+                self.discord_voice_state = None;
+                self.discord_status_request = None;
                 self.log("Discord presence started".into());
             }
             self.update_presence_activity();
@@ -1502,13 +1534,57 @@ impl EngineActor {
             return;
         };
         let (updates, error) = client.tick();
+        let notices = client.take_notices();
+        for notice in notices {
+            self.log(notice);
+        }
         if let Some(error) = error {
             self.log(format!("Discord IPC: {error}"));
         }
         for update in updates {
+            self.show_discord_status(&update.settings);
             self.sync_discord_toggle_states(&update.settings);
             self.update_presence_activity();
         }
+    }
+
+    /// Shows the voice state on the OLED after a confirmed change: the result of a Discord
+    /// action with the "discord_status" display, or a mute/deafen change made in Discord itself
+    /// while a mute or deafen key uses that display.
+    fn show_discord_status(&mut self, settings: &Value) {
+        let previous = self.discord_voice_state;
+        let current = discord_voice_state(settings);
+        if current.is_some() {
+            self.discord_voice_state = current;
+        }
+        let request = self
+            .discord_status_request
+            .take()
+            .filter(|(_, deadline)| Instant::now() <= *deadline);
+        let value = match request {
+            Some((value, _)) => value,
+            None if previous.is_some()
+                && current.is_some()
+                && previous != current
+                && self.discord_status_mapped() =>
+            {
+                "discord-mute".to_owned()
+            }
+            None => return,
+        };
+        if let Some(lines) = discord_status_lines(&value, settings) {
+            self.send_text(lines);
+        }
+    }
+
+    fn discord_status_mapped(&self) -> bool {
+        self.store.actions.values().any(|action| {
+            action.kind == ACTION_DISCORD
+                && matches!(action.value.trim(), "discord-mute" | "discord-deafen")
+                && (action.display == DISPLAY_DISCORD
+                    || (action.display == DISPLAY_NONE
+                        && Action::default_display_for_kind(&action.kind) == DISPLAY_DISCORD))
+        })
     }
 
     fn sync_discord_toggle_states(&mut self, settings: &Value) {
@@ -1591,7 +1667,7 @@ impl EngineActor {
                 flags.push("DEAFENED");
             }
             if !flags.is_empty() {
-                parts.push(flags.join(" · "));
+                parts.push(flags.join(" Â· "));
             }
         }
         if !self.last_status_line.is_empty()

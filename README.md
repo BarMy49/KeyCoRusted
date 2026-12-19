@@ -213,6 +213,7 @@ An OFF branch could be `display: MODE OFF`. Optional `image_on` and `image_off` 
 | `image` | Converts the selected desktop image into the Pico's monochrome 128 × 32 buffer. |
 | `volume_bar` | Reads current Windows master volume/mute status and renders a bar. |
 | `media_info` | Reads Windows media-session title/artist/playback status; availability depends on the media app. |
+| `discord_status` | Shows the Discord mute/deafen state (or the changed voice setting) once Discord confirms it. Needs the Discord sign-in. |
 
 Text accepts real newlines, literal `\n`, or `|` separators when there are no real newlines. Action text supports `{volume}` and `{mute}` substitutions; unavailable volume becomes `?`. These are not splash-template placeholders.
 
@@ -258,6 +259,22 @@ Use `|`, real newlines, or literal `\n` for separate lines. Templates retain unk
 3. Select whether volume, media, and toggle information may appear in your presence.
 4. Press Enter in the client-ID field or click **Apply settings**. Check Activity Log for IPC or RPC errors.
 
+### Mute, deafen and other voice actions
+
+Discord only lets an app read or change voice settings after you sign it in with OAuth2:
+
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), open your application, go to **OAuth2**, and copy the **Client Secret**.
+2. Paste it into **Client secret** under Settings and click **Apply settings**.
+3. Discord shows an authorization prompt. Click **Authorize**. You have two minutes.
+
+The Activity Log says `Discord sign-in complete` once it works. The app saves the sign-in in `discord_token.json` next to `settings.json` and renews it on its own, so you only authorize once. Discord grants these voice scopes to the application's owner and to team members or app testers you add in the portal; other accounts are refused.
+
+Keep the client secret and `discord_token.json` private: they are stored as plain text in the data directory.
+
+Discord puts voice settings changed by an app back as they were when the app disconnects, for example when you quit KeyCoRusted.
+
+**Showing the result.** A `discord` action's default display response is `discord_status`. After Discord confirms the change, the OLED shows `MUTED`, `DEAFENED` or `UNMUTED` (or the setting a non-mute action changed) and then returns to the splash after the idle timeout. While a mute or deafen key uses this display, a mute or deafen you change in Discord itself is shown the same way.
+
 Rich Presence can share activity information with Discord. Disable it if you do not want that information published. It is separate from Windows media and volume controls, which do not require Discord.
 
 Supported `discord` action values:
@@ -271,7 +288,7 @@ Supported `discord` action values:
 | `discord-volume-up`, `discord-volume-down` | Adjust Discord input volume in steps of 5, bounded to 0–100. |
 | `discord-output-up`, `discord-output-down` | Adjust Discord output volume in steps of 5, bounded to 0–200. |
 
-**A client ID alone does not guarantee permission to read or change voice settings.** Stock Discord may reject these RPC requests without suitable authorization/access. This app does not implement an OAuth provisioning flow. Voice actions require known voice settings, report rejected requests, and update their toggle state from confirmed responses rather than assuming success. A working Rich Presence connection does not prove that voice RPC is authorized.
+Voice actions need the sign-in above. They require known voice settings, report rejected requests, and update their toggle state from confirmed responses rather than assuming success. A working Rich Presence connection does not prove that voice RPC is authorized.
 
 ## Command-line options
 
@@ -300,7 +317,8 @@ Without `--data-dir`, the app checks its executable location against the origina
 
 | File | Purpose |
 | --- | --- |
-| `settings.json` | Startup/connection preferences and Discord presence settings. |
+| `settings.json` | Startup/connection preferences and Discord presence settings, including the client secret. |
+| `discord_token.json` | Saved Discord sign-in for voice actions. Delete it to force a new authorization. |
 | `actions.json` | Versioned event-to-action mappings and persistent toggle state. |
 | `splash_config.json` | Idle mode, timing, template, and text rendering settings. |
 | `splash.bin` | Exactly 512 bytes of converted monochrome display data, not a PNG or JSON file. |
@@ -429,7 +447,7 @@ Successful writes use a synchronized temporary file and atomic replacement. Fail
 | Image missing after moving the app | Restore referenced files and correct absolute paths or working-directory-dependent relative paths. Splash uses its stored binary, while action images are loaded by path. |
 | Text/splash rendering fails | Check the log for missing supported Windows fonts or invalid images. Use high-contrast 128 × 32 artwork and valid decoding limits. |
 | Media says no session/unavailable | Start playback in an app that exposes Windows media-session information. No active session is different from an actual access/service failure. |
-| Discord presence works but voice actions fail | Voice RPC access is separate from presence. Check RPC authorization and logged errors; a client ID alone may be insufficient. |
+| Discord presence works but voice actions fail | Add the client secret and authorize the app in Discord. `invalid_client` means a wrong secret; a refused authorization means the account is not the app's owner, a team member or an app tester. If the token exchange mentions `redirect_uri`, add `http://localhost` as a redirect in the portal's OAuth2 page. |
 | Save fails or settings revert | Check profile permissions, original JSON validity, free disk space, and the completed save result. The app restores confirmed state after a failed settings write. |
 | Another-instance/profile-lock error | Quit the existing instance. A stale lock filename itself does not hold the OS lock; do not delete files from an active profile as a workaround. |
 | Window closes but process remains | Expected tray operation. Use Show to reopen it or Quit to exit. For unexpected minimized startup, quit, back up settings, and set `start_minimized` to `false`. |

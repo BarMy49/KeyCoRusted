@@ -33,6 +33,8 @@ fn data_dir_for(executable: Option<&Path>, manifest: &Path) -> PathBuf {
 pub struct PresenceSettings {
     pub enabled: bool,
     pub client_id: String,
+    /// The application's OAuth2 client secret, needed to sign in for mute and deafen control.
+    pub client_secret: String,
     pub show_volume: bool,
     pub show_media: bool,
     pub show_toggles: bool,
@@ -43,6 +45,7 @@ impl Default for PresenceSettings {
         Self {
             enabled: false,
             client_id: String::new(),
+            client_secret: String::new(),
             show_volume: true,
             show_media: true,
             show_toggles: true,
