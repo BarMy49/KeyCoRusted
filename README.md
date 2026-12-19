@@ -20,7 +20,6 @@ The Rust desktop app uses Slint for its interface and newline-delimited JSON ove
 - [Architecture and source guide](#architecture-and-source-guide)
 - [Serial protocol](#serial-protocol)
 - [Development and verification](#development-and-verification)
-- [Known limitations](#known-limitations)
 
 ## Features
 
@@ -632,27 +631,3 @@ Remove-Item Env:KEYCORUSTED_LIVE_PORT
 ```
 
 This requires an available Windows desktop, opens/hides an isolated test window, and checks ten connect/display/hide/show/disconnect cycles using display-only actions. It is not visual inspection of every widget or a test of arbitrary keyboard injection. Do not run live checks simultaneously or while another app holds the same COM port.
-
-### Recorded verification
-
-The reliability work on **2026-10-22** recorded:
-
-- 60 regular Rust tests passing in both debug and release, with four opt-in tests excluded from the regular run; six firmware contract tests passing.
-- Formatting, strict Clippy, release build, native audio/media reads, and debug/release desktop lifecycle checks passing.
-- A completed one-hour COM3 run with **3,544 display acknowledgements**, no serial/firmware/ACK errors, and a responsive Pico at completion.
-- A user-stopped simulation whose last progress record was **109 minutes and 4,159,776 jobs**, without a reported failure. This was **not** a completed two-hour pass and is no longer running.
-- A dependency audit with no known vulnerabilities after selecting Tokio 1.54.1 for RUSTSEC-2026-0384. Informational maintenance/unsoundness notices remained for upstream dependencies; re-run the audit rather than treating this dated result as permanent.
-
-Local soak logs/resource samples, when retained, are under ignored `target/audit-*-verified*` build output and are not required runtime files or guaranteed repository artifacts. The soak process's memory samples do not describe full-GUI memory usage.
-
-## Known limitations
-
-- Firmware is a fixed reference here. Its boot-only metadata and command suspension during games are handled constraints, not capabilities the desktop can invent.
-- Physical key/encoder coverage, cable unplug/replug, device resets, Windows sleep/resume, and actual keyboard injection into target applications still require deliberate interactive verification. A successful protocol soak does not certify those scenarios.
-- Programmatic Slint/native lifecycle tests do not replace full visual/tray interaction testing. Automated visual inspection was unavailable in the recorded environment.
-- Media-session availability and Discord voice permissions depend on external applications/services. Optional failures must be diagnosed through the Activity Log.
-- Status text sent to the keypad as text (volume, media, Discord) is limited to 16 ASCII characters per line, so Polish words there are shortened and written without diacritics. Splash screens are drawn as images and keep them. The Activity Log is in English only.
-- A writable profile is required, and configuration/image paths must be preserved when relocating the app. There is no automatic cloud sync or filesystem live reload.
-- The repository does not currently provide a license file. Do not infer redistribution or third-party asset permissions from this README.
-
-Reliability tests provide evidence for specific behavior, not a promise that every Windows, USB, hardware, or external-service condition is flawless.
