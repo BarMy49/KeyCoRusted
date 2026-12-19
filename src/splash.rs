@@ -195,7 +195,7 @@ pub fn clock_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
 
 /// The date-and-time splash for the 128 × 32 OLED: big HH:MM on the left with a colon that
 /// blinks every second, the seconds in an inverted badge on the right, and a date strip
-/// ("SAT 19 DEC") along the bottom with a dot that walks across it once a minute.
+/// ("SAT 19 DEC") along the bottom, under a line that fills over each minute.
 pub fn date_time_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
     const TOP_HEIGHT: u32 = 22;
     const BADGE_WIDTH: u32 = 38;
@@ -242,7 +242,11 @@ pub fn date_time_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
         }
     }
 
-    // Date strip with a dot marking how far into the minute we are.
+    // A line under the time that fills over each minute, then the date strip.
+    let filled = (info.second.min(59) + 1) * DISPLAY_WIDTH as u32 / 60;
+    for x in 0..filled {
+        image.put_pixel(x, TOP_HEIGHT, Luma([255]));
+    }
     let weekday: String = info.weekday.chars().take(3).collect();
     let day = info.date.split('.').next().unwrap_or_default();
     let date = format!("{} {} {}", weekday, day, info.month_short).to_uppercase();
@@ -250,17 +254,6 @@ pub fn date_time_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
     let strip_y = DISPLAY_HEIGHT as u32 - date_text.height();
     let date_x = (DISPLAY_WIDTH as u32 - date_text.width()) / 2;
     image::imageops::overlay(&mut image, &date_text, date_x as i64, strip_y as i64);
-    let dot_y = strip_y + date_text.height() / 2;
-    let travel = |second: u32| second.min(59) * (date_x.saturating_sub(4)) / 59;
-    let left_dot = travel(info.second);
-    let right_dot = DISPLAY_WIDTH as u32 - 2 - left_dot;
-    for (x, y) in [(left_dot, dot_y), (right_dot, dot_y)] {
-        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            if y + dy < DISPLAY_HEIGHT as u32 {
-                image.put_pixel(x + dx, y + dy - 1, Luma([255]));
-            }
-        }
-    }
     Ok(image_to_buffer(&image))
 }
 

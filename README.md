@@ -227,7 +227,7 @@ OLED preview shows the desktop's intended content. Firmware acknowledgements and
 | --- | --- |
 | `static` | Previously converted image stored in `splash.bin`. |
 | `clock` | Large `HH:MM` across the whole 0.91" screen, with a bar along the bottom that fills over each minute. Use `date_time`, `text` or `custom` to show the date. |
-| `date_time` | Big `HH:MM` with a colon that blinks each second, the seconds in a lit badge on the right, and a `SAT 19 DEC` date strip with two dots that meet in the middle as the minute passes. |
+| `date_time` | Big `HH:MM` with a colon that blinks each second, the seconds in a lit badge on the right, a line under the time that fills over each minute, and a `SAT 19 DEC` date strip. |
 | `text` | Built-in time/date text rendered with configurable font and spacing. |
 | `custom` | User template rendered with configurable font and spacing. |
 
