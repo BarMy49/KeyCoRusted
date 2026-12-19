@@ -25,11 +25,15 @@ The Rust desktop app uses Slint for its interface and newline-delimited JSON ove
 ## Features
 
 - Separate mappings for key press/release, encoder clockwise/counter-clockwise, and encoder button press/release: 28 event slots in total.
-- Hotkeys, multi-step macros, volume/media controls, persistent toggles, and optional Discord voice actions.
-- Per-action OLED text, images, volume bars, and current-media information.
-- Static, clock, text-clock, and custom-template idle splash screens.
-- Device preview, firmware information, assigned-action list, and Activity Log.
-- Remembered serial port, optional connect/reconnect and minimized startup, and a system tray icon.
+- **Keys and macro** actions built in a step editor: a chain of numbered steps (press keys, type text, wait, show on screen, clear screen) added from a list, with no script typing needed. Older hotkey mappings open as one-step macros.
+- Volume/media controls, persistent toggles with their own screen response for each state, and Discord voice actions.
+- Discord mute, deafen and other voice settings through an OAuth2 sign-in, with the confirmed state shown on the OLED as text or your own on/off pictures.
+- Per-action OLED text, images, volume bars, current-media information and Discord status. Volume, media and Discord actions have a fixed screen response.
+- Static, large clock, date and time (with seconds as a line, dots or both, and an optional blinking colon), text-clock, and custom-template idle splash screens, drawn for the 0.91" 128 × 32 OLED.
+- The app window and the keypad screen in English or Polish, and a chosen date format. Both follow the Windows settings by default, and more languages are easy to add.
+- A resizable window whose device panel and action list scale with its size.
+- Device preview, assigned-action list, and Activity Log.
+- Remembered serial port, optional connect/reconnect and minimized startup, and a system tray icon. File pickers run off the UI thread, so a slow picker cannot hang the window.
 - Ordered action execution, interruptible waits, bounded queues, atomic configuration writes, and recovery after serial errors.
 
 ## Requirements
@@ -100,8 +104,10 @@ The desktop sends only commands implemented by the existing firmware. Do not res
 ### Assign an action
 
 1. Click a key or encoder control in the device preview, or select its event in the action editor. Press and release are separate mappings.
-2. Choose an action kind and enter its settings.
-3. Optionally select display feedback and enter text or an image path.
+2. Choose a response and enter its settings. For **Keys and macro**, build the steps in the **Add a step** box: choose the step type, fill it in (for keys, pick each key and click **Add key**), and click **Add step**. Use the arrows on a step to reorder it and ✕ to remove it.
+3. Optionally select display feedback and enter text or an image path. Volume, media and Discord actions show their own status instead, and toggles have a screen response for each state.
+
+The window can be resized and maximized (minimum 960 × 560). The keys and OLED preview grow with the window height, and the assigned-action list widens with it.
 4. Click **Save** and check the Activity Log for the completed save result. **Clear** removes the selected event's assignment after a successful write.
 5. Use the physical control to verify the saved mapping. The assigned-action list lets you select existing mappings for editing.
 
@@ -348,10 +354,13 @@ The following examples contain generic values, not personal configuration. Edit 
   "presence": {
     "enabled": false,
     "client_id": "",
+    "client_secret": "",
     "show_volume": true,
     "show_media": true,
     "show_toggles": true
-  }
+  },
+  "screen_language": "system",
+  "date_format": "system"
 }
 ```
 
@@ -418,7 +427,9 @@ Event IDs are `key:1:down` through `key:12:down`, their `:up` counterparts, `enc
   "template": "{time_short} | {date} | {weekday}",
   "font_size": 8,
   "alignment": "center",
-  "line_spacing": 0
+  "line_spacing": 0,
+  "seconds_style": "both",
+  "blink_colon": false
 }
 ```
 
@@ -490,8 +501,9 @@ The engine exclusively owns the serial transport and device/game state. UI prope
 | [src/actions.rs](src/actions.rs), [src/execution.rs](src/execution.rs) | Action model/parser, hotkeys, keyboard cleanup, cancellation, and worker ownership. |
 | [src/events.rs](src/events.rs) | Bounded UI queue, state compaction, and notification consumption. |
 | [src/store.rs](src/store.rs), [src/storage.rs](src/storage.rs) | Configuration paths, action migration, atomic writes, rollback, and directory locks. |
-| [src/splash.rs](src/splash.rs), [src/system.rs](src/system.rs) | Templates/images/fonts and Windows audio/media queries. |
-| [src/discord.rs](src/discord.rs) | Discord IPC framing, handshake, pending requests, errors, and confirmed state. |
+| [src/splash.rs](src/splash.rs), [src/system.rs](src/system.rs) | Templates/images/fonts, clock and date-time splash drawing, and Windows audio/media queries. |
+| [src/i18n.rs](src/i18n.rs), [translations/](translations) | Languages: keypad screen words, Rust-side window text, Windows language and date-format lookup, and the window's `.po` translations. |
+| [src/discord.rs](src/discord.rs) | Discord IPC framing, handshake, OAuth2 sign-in and token renewal, pending requests, errors, and confirmed voice state. |
 | [src/engine_tests.rs](src/engine_tests.rs), [tests/firmware_contract.py](tests/firmware_contract.py) | Fault injection, optional soaks, and compatibility tests against unchanged firmware definitions. |
 | [firmware/](firmware) | Immutable protocol/hardware reference for desktop work. |
 
@@ -639,6 +651,7 @@ Local soak logs/resource samples, when retained, are under ignored `target/audit
 - Physical key/encoder coverage, cable unplug/replug, device resets, Windows sleep/resume, and actual keyboard injection into target applications still require deliberate interactive verification. A successful protocol soak does not certify those scenarios.
 - Programmatic Slint/native lifecycle tests do not replace full visual/tray interaction testing. Automated visual inspection was unavailable in the recorded environment.
 - Media-session availability and Discord voice permissions depend on external applications/services. Optional failures must be diagnosed through the Activity Log.
+- Status text sent to the keypad as text (volume, media, Discord) is limited to 16 ASCII characters per line, so Polish words there are shortened and written without diacritics. Splash screens are drawn as images and keep them. The Activity Log is in English only.
 - A writable profile is required, and configuration/image paths must be preserved when relocating the app. There is no automatic cloud sync or filesystem live reload.
 - The repository does not currently provide a license file. Do not infer redistribution or third-party asset permissions from this README.
 
