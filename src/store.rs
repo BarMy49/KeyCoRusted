@@ -261,6 +261,12 @@ fn action_value(action: &Action) -> Value {
         value["image_on"] = json!(action.image_on);
         value["image_off"] = json!(action.image_off);
     }
+    if action.kind == ACTION_TOGGLE {
+        value["display_on"] = json!(action.display_on);
+        value["display_on_value"] = json!(action.display_on_value);
+        value["display_off"] = json!(action.display_off);
+        value["display_off_value"] = json!(action.display_off_value);
+    }
     value
 }
 

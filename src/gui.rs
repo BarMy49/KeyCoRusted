@@ -458,6 +458,8 @@ fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
         ("browse_display_image", 0),
         ("browse_toggle_image_on", 1),
         ("browse_toggle_image_off", 2),
+        ("browse_toggle_display_on", 3),
+        ("browse_toggle_display_off", 4),
     ] {
         let weak = ui.as_weak();
         match callback {
@@ -471,9 +473,19 @@ fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<UiState>>) {
                     browse_image(&window, 1);
                 }
             }),
-            _ => ui.on_browse_toggle_image_off(move || {
+            2 => ui.on_browse_toggle_image_off(move || {
                 if let Some(window) = weak.upgrade() {
                     browse_image(&window, 2);
+                }
+            }),
+            3 => ui.on_browse_toggle_display_on(move || {
+                if let Some(window) = weak.upgrade() {
+                    browse_image(&window, 3);
+                }
+            }),
+            _ => ui.on_browse_toggle_display_off(move || {
+                if let Some(window) = weak.upgrade() {
+                    browse_image(&window, 4);
                 }
             }),
         }
@@ -908,6 +920,8 @@ fn load_selected_action(ui: &MainWindow, state: &Rc<RefCell<UiState>>, label: St
 
 fn load_action_into_widgets(ui: &MainWindow, action: &Action) {
     let action = action.clone().normalized();
+    let [(on, on_value), (off, off_value)] =
+        [action.toggle_display(true), action.toggle_display(false)];
     ui.set_action_kind(action.kind.clone().into());
     ui.set_action_value(
         if matches!(action.kind.as_str(), ACTION_HOTKEY | ACTION_MACRO) {
@@ -937,6 +951,10 @@ fn load_action_into_widgets(ui: &MainWindow, action: &Action) {
         }
         .into(),
     );
+    ui.set_toggle_display_on(on.into());
+    ui.set_toggle_display_on_value(on_value.into());
+    ui.set_toggle_display_off(off.into());
+    ui.set_toggle_display_off_value(off_value.into());
     ui.set_toggle_image_on(action.image_on.into());
     ui.set_toggle_image_off(action.image_off.into());
     ui.set_display_kind(action.display.into());
@@ -966,7 +984,36 @@ fn build_action_from_widgets(ui: &MainWindow) -> Action {
                 && !value.contains("volume")
                 && !value.contains("output")
         }
+        // A toggle's pictures now live in its per-state screen responses.
+        ACTION_TOGGLE => false,
         _ => true,
+    };
+    let toggle_display = |kind: SharedString, value: SharedString| {
+        let kind = valid_or(&kind, actions::DISPLAY_TYPES, DISPLAY_NONE);
+        let value = if kind == DISPLAY_TEXT || kind == DISPLAY_IMAGE {
+            value.to_string()
+        } else {
+            String::new()
+        };
+        (kind, value)
+    };
+    let (display_on, display_on_value) = if kind == ACTION_TOGGLE {
+        toggle_display(ui.get_toggle_display_on(), ui.get_toggle_display_on_value())
+    } else {
+        Default::default()
+    };
+    let (display_off, display_off_value) = if kind == ACTION_TOGGLE {
+        toggle_display(
+            ui.get_toggle_display_off(),
+            ui.get_toggle_display_off_value(),
+        )
+    } else {
+        Default::default()
+    };
+    let display = if kind == ACTION_TOGGLE {
+        DISPLAY_NONE.to_owned()
+    } else {
+        display
     };
     Action {
         kind: valid_or(
@@ -994,6 +1041,10 @@ fn build_action_from_widgets(ui: &MainWindow) -> Action {
         } else {
             String::new()
         },
+        display_on,
+        display_on_value,
+        display_off,
+        display_off_value,
     }
 }
 
@@ -1099,7 +1150,9 @@ fn set_browsed_image(ui: &MainWindow, field: u8, path: &std::path::Path) {
             ui.set_display_value(path.display().to_string().into());
         }
         1 => ui.set_toggle_image_on(path.display().to_string().into()),
-        _ => ui.set_toggle_image_off(path.display().to_string().into()),
+        2 => ui.set_toggle_image_off(path.display().to_string().into()),
+        3 => ui.set_toggle_display_on_value(path.display().to_string().into()),
+        _ => ui.set_toggle_display_off_value(path.display().to_string().into()),
     }
 }
 

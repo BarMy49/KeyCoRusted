@@ -135,7 +135,7 @@ Hold **Key 1 for approximately 700 ms** to enter the existing built-in game mode
 | `macro` | A multiline script using the commands below. |
 | `volume` | `volume_up`, `volume_down`, or `volume_mute`. Defaults to volume-bar feedback when no explicit display kind is selected. |
 | `media` | `media_play_pause`, `media_next`, `media_previous`, or `media_stop`. Defaults to current-media feedback. |
-| `toggle` | Alternates saved ON/OFF state and executes the corresponding branch, with optional state images. |
+| `toggle` | Alternates saved ON/OFF state and executes the corresponding branch, then shows the screen response chosen for the new state. |
 | `discord` | A supported Discord voice command; requires a working, permitted RPC session. |
 
 ### Hotkeys and key names
@@ -200,7 +200,7 @@ hotkey: ctrl+shift+m
 display: MODE ON
 ```
 
-An OFF branch could be `display: MODE OFF`. Optional `image_on` and `image_off` paths provide final state feedback. Stored state is a desktop preference, not proof of another application's actual state: changes made outside the macropad can cause ordinary toggles to diverge. A failed branch does not roll back external side effects already performed.
+An OFF branch could be `display: MODE OFF`. Each state has its own screen response (**Screen response when on/off** in the editor, `display_on`/`display_off` with `display_on_value`/`display_off_value` in JSON): any display kind, such as text, an image or the volume bar. A toggle has no separate display response. Older files with `image_on` and `image_off` keep working: those pictures are used when no per-state response is set. Stored state is a desktop preference, not proof of another application's actual state: changes made outside the macropad can cause ordinary toggles to diverge. A failed branch does not roll back external side effects already performed.
 
 ## Display and splash
 
@@ -276,7 +276,7 @@ Discord puts voice settings changed by an app back as they were when the app dis
 
 **Showing the result.** A `discord` action's default display response is `discord_status`. After Discord confirms the change, the OLED shows `MUTED`, `DEAFENED` or `UNMUTED` (or the setting a non-mute action changed) and then returns to the splash after the idle timeout. While a mute or deafen key uses this display, a mute or deafen you change in Discord itself is shown the same way.
 
-**Custom pictures.** For mute, deafen and the other on/off Discord actions, the action editor has **Status images**: one picture for the on state (muted, deafened) and one for the off state. When the new state has a picture, the OLED shows it instead of the text. Leave a field empty to keep the text for that state. Use 128 × 32 high-contrast artwork, as for other images.
+**Custom pictures.** For mute, deafen and the other on/off Discord actions, set **Screen response** to **Custom images**: one picture for the on state (muted, deafened) and one for the off state. When the new state has a picture, the OLED shows it instead of the text. Leave a field empty to keep the text for that state. Use 128 × 32 high-contrast artwork, as for other images.
 
 Rich Presence can share activity information with Discord. Disable it if you do not want that information published. It is separate from Windows media and volume controls, which do not require Discord.
 

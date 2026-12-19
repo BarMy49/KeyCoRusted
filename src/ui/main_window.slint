@@ -581,6 +581,60 @@ component TabBar {
     }
 }
 
+/// A display response picker with its value editor: text lines, an image path, or a caption
+/// for the responses that need no value.
+component ResponseEditor inherits Field {
+    in property <[string]> kinds;
+    in-out property <string> kind;
+    in-out property <string> value;
+    callback browse();
+
+    ComboBox {
+        model: root.kinds;
+        current-value <=> root.kind;
+    }
+
+    if root.kind == "text": TextEdit {
+        text <=> root.value;
+        font-family: Theme.mono;
+        font-size: Theme.font-md;
+        min-height: 56px;
+    }
+
+    if root.kind == "image": HorizontalLayout {
+        spacing: 8px;
+
+        LineEdit {
+            text <=> root.value;
+            placeholder-text: "Image path";
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            ActionButton {
+                text: "Browse…";
+                clicked => { root.browse(); }
+            }
+        }
+    }
+
+    if root.kind == "volume_bar": Caption {
+        text: "Shows the current system volume bar.";
+        font-size: Theme.font-sm;
+    }
+
+    if root.kind == "media_info": Caption {
+        text: "Shows the currently playing media.";
+        font-size: Theme.font-sm;
+    }
+
+    if root.kind == "discord_status": Caption {
+        text: "Shows your current Discord mute and deafen state.";
+        font-size: Theme.font-sm;
+    }
+}
+
 component MonoEdit inherits TextEdit {
     font-size: Theme.font-md;
     font-family: Theme.mono;
@@ -656,6 +710,10 @@ export component MainWindow inherits Window {
     in-out property <string> toggle-action-off: "";
     in-out property <string> toggle-image-on: "";
     in-out property <string> toggle-image-off: "";
+    in-out property <string> toggle-display-on: "none";
+    in-out property <string> toggle-display-on-value: "";
+    in-out property <string> toggle-display-off: "none";
+    in-out property <string> toggle-display-off-value: "";
     in-out property <[string]> available-keys;
     in-out property <string> selected-key: "";
 
@@ -713,6 +771,8 @@ export component MainWindow inherits Window {
     callback browse-display-image();
     callback browse-toggle-image-on();
     callback browse-toggle-image-off();
+    callback browse-toggle-display-on();
+    callback browse-toggle-display-off();
     callback splash-image-chosen(string);
 
     callback action-event-changed(string);
@@ -1278,44 +1338,20 @@ export component MainWindow inherits Window {
                                                 }
                                             }
 
-                                            Field {
-                                                label: "Images";
+                                            ResponseEditor {
+                                                label: "Screen response when on";
+                                                kinds: root.display-kinds;
+                                                kind <=> root.toggle-display-on;
+                                                value <=> root.toggle-display-on-value;
+                                                browse => { root.browse-toggle-display-on(); }
+                                            }
 
-                                                HorizontalLayout {
-                                                    spacing: 8px;
-
-                                                    LineEdit {
-                                                        text <=> root.toggle-image-on;
-                                                        placeholder-text: "Image when on (path)";
-                                                    }
-
-                                                    VerticalLayout {
-                                                        alignment: center;
-
-                                                        ActionButton {
-                                                            text: "Browse…";
-                                                            clicked => { root.browse-toggle-image-on(); }
-                                                        }
-                                                    }
-                                                }
-
-                                                HorizontalLayout {
-                                                    spacing: 8px;
-
-                                                    LineEdit {
-                                                        text <=> root.toggle-image-off;
-                                                        placeholder-text: "Image when off (path)";
-                                                    }
-
-                                                    VerticalLayout {
-                                                        alignment: center;
-
-                                                        ActionButton {
-                                                            text: "Browse…";
-                                                            clicked => { root.browse-toggle-image-off(); }
-                                                        }
-                                                    }
-                                                }
+                                            ResponseEditor {
+                                                label: "Screen response when off";
+                                                kinds: root.display-kinds;
+                                                kind <=> root.toggle-display-off;
+                                                value <=> root.toggle-display-off-value;
+                                                browse => { root.browse-toggle-display-off(); }
                                             }
                                         }
 
@@ -1331,10 +1367,10 @@ export component MainWindow inherits Window {
                                         }
 
                                         if root.action-kind != "volume" && root.action-kind != "media"
-                                            && root.action-kind != "discord": Divider { }
+                                            && root.action-kind != "discord" && root.action-kind != "toggle": Divider { }
 
                                         if root.action-kind != "volume" && root.action-kind != "media"
-                                            && root.action-kind != "discord": Field {
+                                            && root.action-kind != "discord" && root.action-kind != "toggle": Field {
                                             label: "Display response";
 
                                             ComboBox {

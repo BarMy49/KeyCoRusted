@@ -1098,19 +1098,10 @@ impl EngineActor {
             state: action.state,
         });
         self.emit_actions();
-        let image = if action.state {
-            action.image_on
-        } else {
-            action.image_off
-        };
+        let (display, display_value) = action.toggle_display(action.state);
         let completion = Action {
-            display: if image.trim().is_empty() {
-                DISPLAY_NONE
-            } else {
-                DISPLAY_IMAGE
-            }
-            .into(),
-            display_value: image,
+            display,
+            display_value,
             ..Action::default()
         };
         self.run_action_strings_async(branches, completion);

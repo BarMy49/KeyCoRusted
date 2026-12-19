@@ -69,6 +69,12 @@ pub struct Action {
     pub action_off: String,
     pub image_on: String,
     pub image_off: String,
+    /// A toggle's screen response after switching on: any display kind. Empty means the
+    /// older `image_on` picture (or nothing) is used.
+    pub display_on: String,
+    pub display_on_value: String,
+    pub display_off: String,
+    pub display_off_value: String,
 }
 
 impl Default for Action {
@@ -83,6 +89,10 @@ impl Default for Action {
             action_off: String::new(),
             image_on: String::new(),
             image_off: String::new(),
+            display_on: String::new(),
+            display_on_value: String::new(),
+            display_off: String::new(),
+            display_off_value: String::new(),
         }
     }
 }
@@ -93,6 +103,12 @@ impl Action {
             || !DISPLAY_TYPES.contains(&self.display.as_str())
         {
             return Err("Unknown action or display kind".into());
+        }
+        if [&self.display_on, &self.display_off]
+            .iter()
+            .any(|display| !display.is_empty() && !DISPLAY_TYPES.contains(&display.as_str()))
+        {
+            return Err("Unknown toggle display kind".into());
         }
         if self.kind == ACTION_DISCORD && !DISCORD_VALUES.contains(&self.value.as_str()) {
             return Err("Unknown Discord action".into());
@@ -108,6 +124,8 @@ impl Action {
             &self.display_value,
             &self.image_on,
             &self.image_off,
+            &self.display_on_value,
+            &self.display_off_value,
         ]
         .iter()
         .any(|value| value.len() > 65_536)
@@ -138,6 +156,22 @@ impl Action {
             return true;
         }
         self.display != DISPLAY_NONE && !self.display_value.trim().is_empty()
+    }
+
+    /// The screen response a toggle shows after switching to `state`, as (display kind, value).
+    pub fn toggle_display(&self, state: bool) -> (String, String) {
+        let (display, value, image) = if state {
+            (&self.display_on, &self.display_on_value, &self.image_on)
+        } else {
+            (&self.display_off, &self.display_off_value, &self.image_off)
+        };
+        if !display.is_empty() {
+            (display.clone(), value.clone())
+        } else if !image.trim().is_empty() {
+            (DISPLAY_IMAGE.into(), image.clone())
+        } else {
+            (DISPLAY_NONE.into(), String::new())
+        }
     }
 
     pub fn default_display_for_kind(kind: &str) -> &'static str {
@@ -784,6 +818,28 @@ mod tests {
         assert_eq!(parse_delay("1.5s").unwrap(), 1500);
         assert_eq!(display_lines_from_value("ONE | TWO"), vec!["ONE", "TWO"]);
         assert_eq!(parse_hotkey("CTRL + shift,a"), vec!["ctrl", "shift", "a"]);
+    }
+
+    #[test]
+    fn toggle_display_uses_per_state_responses_and_falls_back_to_old_images() {
+        let mut action = Action {
+            kind: ACTION_TOGGLE.into(),
+            image_on: "on.png".into(),
+            ..Action::default()
+        };
+        assert_eq!(
+            action.toggle_display(true),
+            (DISPLAY_IMAGE.to_owned(), "on.png".to_owned())
+        );
+        assert_eq!(action.toggle_display(false).0, DISPLAY_NONE);
+        action.display_on = DISPLAY_TEXT.into();
+        action.display_on_value = "MIC | ON".into();
+        action.display_off = DISPLAY_VOLUME.into();
+        assert_eq!(action.toggle_display(true).1, "MIC | ON");
+        assert_eq!(action.toggle_display(false).0, DISPLAY_VOLUME);
+        assert!(action.validate().is_ok());
+        action.display_off = "sparkles".into();
+        assert!(action.validate().is_err());
     }
 
     #[test]
