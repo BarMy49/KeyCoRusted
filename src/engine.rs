@@ -16,8 +16,9 @@ use crate::{
     actions::{
         ACTION_DISABLED, ACTION_DISCORD, ACTION_TOGGLE, Action, ActionRunner, DISPLAY_DISCORD,
         DISPLAY_IMAGE, DISPLAY_MEDIA, DISPLAY_NONE, DISPLAY_TEXT, DISPLAY_VOLUME,
-        discord_status_lines, discord_toggle_state, discord_voice_fields_for_steps,
-        discord_voice_state, display_lines_from_value, event_id_from_message,
+        discord_status_lines, discord_status_screen, discord_toggle_state,
+        discord_voice_fields_for_steps, discord_voice_state, display_lines_from_value,
+        event_id_from_message,
     },
     discord::{AuthState, DiscordSession},
     events::UiEventSender,
@@ -1221,16 +1222,18 @@ impl EngineActor {
             DISPLAY_VOLUME => self.send_system_status(DISPLAY_VOLUME),
             DISPLAY_MEDIA => self.send_system_status(DISPLAY_MEDIA),
             DISPLAY_DISCORD => {
-                let lines = self
+                let settings = self
                     .discord
                     .as_ref()
-                    .and_then(|client| {
-                        discord_status_lines("discord-mute", &client.voice_settings, &self.locale())
-                    })
-                    .unwrap_or_else(|| {
-                        vec!["DISCORD".into(), self.locale().text("not_signed_in").into()]
-                    });
-                self.send_text(lines);
+                    .map(|client| client.voice_settings.clone());
+                let shown = settings
+                    .is_some_and(|settings| self.send_discord_status("discord-mute", &settings));
+                if !shown {
+                    self.send_text(vec![
+                        "DISCORD".into(),
+                        self.locale().text("not_signed_in").into(),
+                    ]);
+                }
             }
             _ => {}
         }
@@ -1599,7 +1602,20 @@ impl EngineActor {
                 return true;
             }
         }
-        match discord_status_lines(&value, settings, &self.locale()) {
+        self.send_discord_status(&value, settings)
+    }
+
+    /// Shows the default Discord status screen for `value`: the drawn icon screen, or its
+    /// text lines when the screen cannot be drawn (for example with no fonts installed).
+    fn send_discord_status(&mut self, value: &str, settings: &Value) -> bool {
+        let locale = self.locale();
+        if let Some(buffer) = discord_status_screen(value, settings, &locale)
+            .and_then(|screen| splash::discord_buffer(&screen).ok())
+        {
+            self.send_buffer(buffer);
+            return true;
+        }
+        match discord_status_lines(value, settings, &locale) {
             Some(lines) => {
                 self.send_text(lines);
                 true

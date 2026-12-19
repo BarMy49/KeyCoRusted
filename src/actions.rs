@@ -690,6 +690,54 @@ pub fn discord_status_lines(
     Some(lines)
 }
 
+/// What the default Discord status screen shows: an icon, crossed out when that thing is
+/// off, a title, a detail line and, for volumes, how full the bar is (0.0–1.0).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiscordScreen {
+    pub headphones: bool,
+    pub crossed: bool,
+    pub title: String,
+    pub detail: String,
+    pub level: Option<f32>,
+}
+
+pub fn discord_status_screen(
+    value: &str,
+    settings: &serde_json::Value,
+    locale: &crate::i18n::Locale,
+) -> Option<DiscordScreen> {
+    let lines = discord_status_lines(value, settings, locale)?;
+    let volume = |pointer: &str, max: f64| {
+        settings
+            .pointer(pointer)
+            .and_then(serde_json::Value::as_f64)
+            .map(|volume| (volume / max).clamp(0.0, 1.0) as f32)
+    };
+    let (headphones, crossed, level) = match value {
+        "discord-volume-up" | "discord-volume-down" => {
+            (false, false, volume("/input/volume", 100.0))
+        }
+        "discord-output-up" | "discord-output-down" => {
+            (true, false, volume("/output/volume", 100.0))
+        }
+        "discord-agc" | "discord-echo" | "discord-noise" | "discord-qos" | "discord-silence" => {
+            (false, !discord_toggle_state(value, settings)?, None)
+        }
+        "discord-ptt" => (false, false, None),
+        _ => {
+            let (mute, deaf) = discord_voice_state(settings)?;
+            (deaf, mute || deaf, None)
+        }
+    };
+    Some(DiscordScreen {
+        headphones,
+        crossed,
+        title: lines.first().cloned().unwrap_or_default(),
+        detail: lines.get(1).cloned().unwrap_or_default(),
+        level,
+    })
+}
+
 pub fn discord_toggle_state(value: &str, settings: &serde_json::Value) -> Option<bool> {
     let field = match value {
         "discord-mute" => "mute",

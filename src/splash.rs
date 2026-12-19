@@ -280,6 +280,92 @@ pub fn date_time_buffer(info: &TimeInfo, config: &SplashConfig) -> Result<Vec<u8
     Ok(image_to_buffer(&image))
 }
 
+/// The default Discord status screen: a microphone or headphones icon on the left, crossed
+/// out when it is off, then a large title and a detail line, or a level bar for volumes.
+pub fn discord_buffer(screen: &crate::actions::DiscordScreen) -> Result<Vec<u8>, String> {
+    const ICON: i32 = 30;
+    const RIGHT: u32 = 38;
+    let font = load_font(40, true)?;
+    let mut image = GrayImage::new(DISPLAY_WIDTH as u32, DISPLAY_HEIGHT as u32);
+    let mut set = |x: i32, y: i32, lit: bool| {
+        if (0..DISPLAY_WIDTH as i32).contains(&x) && (0..DISPLAY_HEIGHT as i32).contains(&y) {
+            image.put_pixel(x as u32, y as u32, Luma([if lit { 255 } else { 0 }]));
+        }
+    };
+    let ring = |x: i32, y: i32, cx: f32, cy: f32, r: f32| {
+        let d = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+        d >= r - 1.6 && d <= r + 0.4
+    };
+    for y in 0..ICON {
+        for x in 0..ICON {
+            let lit = if screen.headphones {
+                // Headband arc over two ear cups.
+                (y <= 17 && ring(x, y, 14.5, 17.0, 12.5))
+                    || ((2..=8).contains(&x) && (16..=28).contains(&y))
+                    || ((21..=27).contains(&x) && (16..=28).contains(&y))
+            } else {
+                // Capsule, the cradle under it, the stand and its base.
+                let capsule = (10..=19).contains(&x)
+                    && ((6..=14).contains(&y)
+                        || ((x as f32 - 14.5).powi(2) + (y as f32 - 6.0).powi(2)) <= 20.5
+                        || ((x as f32 - 14.5).powi(2) + (y as f32 - 14.0).powi(2)) <= 20.5);
+                let cradle = (12..=22).contains(&y) && ring(x, y, 14.5, 12.0, 9.5);
+                let stand = (13..=16).contains(&x) && (22..=26).contains(&y);
+                let base = (8..=21).contains(&x) && (26..=28).contains(&y);
+                capsule || cradle || stand || base
+            };
+            set(x, y, lit);
+        }
+    }
+    if screen.crossed {
+        // A dark cut with a lit slash inside, corner to corner.
+        for step in 0..=ICON * 4 {
+            let t = step as f32 / (ICON * 4) as f32;
+            let (x, y) = (1.0 + t * 27.0, 1.0 + t * 27.0);
+            for dy in -2..=2 {
+                let lit = (-1..=0).contains(&dy);
+                set(x as i32, y as i32 + dy, lit);
+            }
+        }
+    }
+
+    let width = DISPLAY_WIDTH as u32 - RIGHT;
+    let title = fitted_text(&screen.title, &font, width - 2, 14);
+    image::imageops::overlay(
+        &mut image,
+        &title,
+        RIGHT as i64,
+        (16 - title.height() as i64) / 2 + 1,
+    );
+    match screen.level {
+        Some(level) => {
+            let text = fitted_text(&screen.detail, &font, 32, 9);
+            image::imageops::overlay(&mut image, &text, RIGHT as i64, 21);
+            let (left, right) = (RIGHT + 36, DISPLAY_WIDTH as u32 - 2);
+            let filled = left + ((right - left) as f32 * level).round() as u32;
+            for y in 20..=30u32 {
+                for x in left..=right {
+                    let edge = y == 20 || y == 30 || x == left || x == right;
+                    let inside =
+                        (22..=28).contains(&y) && x >= left + 2 && x + 2 <= filled.max(left + 2);
+                    if edge || inside {
+                        image.put_pixel(x, y, Luma([255]));
+                    }
+                }
+            }
+        }
+        None => {
+            let detail = fitted_text(&screen.detail, &font, width - 2, 8);
+            image::imageops::overlay(&mut image, &detail, RIGHT as i64, 22);
+        }
+    }
+    // A thin divider between the icon and the text.
+    for y in 3..29 {
+        image.put_pixel(RIGHT - 4, y, Luma([255]));
+    }
+    Ok(image_to_buffer(&image))
+}
+
 /// Renders `text` at the largest size whose lit pixels fit in `max_width` × `max_height`,
 /// cropped to those pixels. Font metrics put a lot of empty space above digits, so fitting
 /// the drawn pixels rather than the font size is what makes the digits fill the screen.
@@ -545,6 +631,51 @@ mod tests {
             render_template("{time_short} | {cpu}", &info),
             vec!["12:34", "{cpu}"]
         );
+    }
+
+    #[test]
+    fn discord_screen_draws_icon_title_and_level() {
+        use crate::actions::discord_status_screen;
+        let locale = crate::i18n::Locale::default();
+        let settings = serde_json::json!({
+            "mute": true, "deaf": false, "input": {"volume": 60.0}, "output": {"volume": 100.0}
+        });
+        let dump = std::env::var_os("KEYCORUSTED_DISCORD_PNG");
+        for (index, (value, settings)) in [
+            (
+                "discord-mute",
+                serde_json::json!({"mute": false, "deaf": false}),
+            ),
+            ("discord-mute", settings.clone()),
+            (
+                "discord-deafen",
+                serde_json::json!({"mute": true, "deaf": true}),
+            ),
+            ("discord-volume-up", settings.clone()),
+            ("discord-output-up", settings.clone()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let screen = discord_status_screen(value, &settings, &locale).unwrap();
+            let buffer = discord_buffer(&screen).unwrap();
+            assert_eq!(buffer.len(), DISPLAY_BUFFER_SIZE);
+            let icon_lit = (0..30)
+                .flat_map(|x| (0..30).map(move |y| (x, y)))
+                .filter(|&(x, y)| buffer[x + (y / 8) * DISPLAY_WIDTH] & (1 << (y & 7)) != 0)
+                .count();
+            assert!(icon_lit > 60, "{value}: icon missing");
+            if let Some(directory) = &dump {
+                image_buffer_preview(&buffer)
+                    .unwrap()
+                    .save(std::path::Path::new(directory).join(format!("discord{index}.png")))
+                    .unwrap();
+            }
+        }
+        let muted = discord_status_screen("discord-mute", &settings, &locale).unwrap();
+        assert!(muted.crossed && !muted.headphones);
+        let volume = discord_status_screen("discord-output-up", &settings, &locale).unwrap();
+        assert_eq!(volume.level, Some(1.0));
     }
 
     #[test]
