@@ -193,8 +193,7 @@ pub fn clock_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
     Ok(image_to_buffer(&image))
 }
 
-/// The date-and-time splash for the 128 × 32 OLED: big HH:MM on the left with a colon that
-/// blinks every second, the seconds in an inverted badge on the right, and a date strip
+/// The date-and-time splash for the 128 × 32 OLED: big HH:MM on the left, the seconds in an inverted badge on the right, and a date strip
 /// ("SAT 19 DEC") along the bottom, under a line that fills over each minute, with two
 /// dots that close in on the date as the minute passes.
 pub fn date_time_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
@@ -203,20 +202,11 @@ pub fn date_time_buffer(info: &TimeInfo) -> Result<Vec<u8>, String> {
     let font = load_font(40, true)?;
     let mut image = GrayImage::new(DISPLAY_WIDTH as u32, DISPLAY_HEIGHT as u32);
 
-    // Fit HH:MM once with the colon so blinking never changes its size or position.
     let time_width = DISPLAY_WIDTH as u32 - BADGE_WIDTH - 4;
     let time = fitted_text(&info.time_short, &font, time_width, TOP_HEIGHT);
     let time_x = (time_width - time.width()) / 2;
     let time_y = (TOP_HEIGHT - time.height()) / 2;
-    let blink_off = info.second % 2 == 1;
-    let colon_left = time.width() * 2 / 5;
-    let colon_right = time.width() * 3 / 5;
-    for (x, y, pixel) in time.enumerate_pixels() {
-        let in_colon = (colon_left..colon_right).contains(&x);
-        if pixel[0] >= 128 && !(blink_off && in_colon) {
-            image.put_pixel(time_x + x, time_y + y, Luma([255]));
-        }
-    }
+    image::imageops::overlay(&mut image, &time, time_x as i64, time_y as i64);
 
     // Seconds: dark digits in a lit badge with clipped corners.
     let badge_x = DISPLAY_WIDTH as u32 - BADGE_WIDTH;
@@ -552,7 +542,7 @@ mod tests {
     }
 
     #[test]
-    fn date_time_splash_blinks_the_colon_and_shows_seconds() {
+    fn date_time_splash_shows_seconds() {
         let info = |second| TimeInfo {
             time: format!("21:49:{second:02}"),
             time_short: "21:49".into(),
@@ -566,7 +556,7 @@ mod tests {
             return; // No Windows fonts on this machine.
         };
         assert_eq!(even.len(), DISPLAY_BUFFER_SIZE);
-        assert_ne!(even, odd, "the colon blinks and the seconds change");
+        assert_ne!(even, odd, "the seconds change");
         if std::env::var_os("KEYCORUSTED_SPLASH_ASCII").is_some() {
             for y in 0..DISPLAY_HEIGHT {
                 let row: String = (0..DISPLAY_WIDTH)
