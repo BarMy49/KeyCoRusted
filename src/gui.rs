@@ -1568,7 +1568,6 @@ fn display_kind_label(kind: &str) -> &'static str {
 
 fn splash_mode_label(mode: &str) -> &'static str {
     match mode {
-        splash::SPLASH_MODE_TEXT => "Clock and date text",
         splash::SPLASH_MODE_CLOCK => "Big clock",
         splash::SPLASH_MODE_DATE_TIME => "Date and time",
         splash::SPLASH_MODE_CUSTOM => "Custom template",

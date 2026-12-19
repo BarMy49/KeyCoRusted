@@ -10,13 +10,11 @@ use crate::i18n::Locale;
 use crate::protocol::{DISPLAY_BUFFER_SIZE, DISPLAY_HEIGHT, DISPLAY_TEXT_MAX_CHARS, DISPLAY_WIDTH};
 
 pub const SPLASH_MODE_STATIC: &str = "static";
-pub const SPLASH_MODE_TEXT: &str = "text";
 pub const SPLASH_MODE_CLOCK: &str = "clock";
 pub const SPLASH_MODE_CUSTOM: &str = "custom";
 pub const SPLASH_MODE_DATE_TIME: &str = "date_time";
 pub const SPLASH_MODES: &[&str] = &[
     SPLASH_MODE_STATIC,
-    SPLASH_MODE_TEXT,
     SPLASH_MODE_CLOCK,
     SPLASH_MODE_DATE_TIME,
     SPLASH_MODE_CUSTOM,
@@ -58,6 +56,13 @@ impl Default for SplashConfig {
 
 impl SplashConfig {
     pub fn normalized(mut self) -> Self {
+        // The old "Clock and date text" mode was removed: custom does the same.
+        if self.mode == "text" {
+            self.mode = SPLASH_MODE_CUSTOM.into();
+            if self.template.trim().is_empty() {
+                self.template = "{time}\n{date}".into();
+            }
+        }
         if !SPLASH_MODES.contains(&self.mode.as_str()) {
             self.mode = SPLASH_MODE_STATIC.into();
         }
@@ -150,16 +155,6 @@ pub fn time_info(locale: &Locale) -> TimeInfo {
         second: now.second(),
         month_short: locale.month_short(today).into(),
     }
-}
-
-/// The lines of the "Clock and date text" splash: the time first, then the date and the
-/// weekday. The text renderer shows as many of them as fit at the chosen font size.
-pub fn clock_lines(info: &TimeInfo) -> Vec<String> {
-    vec![
-        info.time.clone(),
-        info.date.chars().take(16).collect(),
-        info.weekday.chars().take(16).collect(),
-    ]
 }
 
 pub fn render_template(template: &str, info: &TimeInfo) -> Vec<String> {
@@ -553,7 +548,26 @@ mod tests {
     }
 
     #[test]
-    fn clock_and_date_text_shows_time_and_date_centered() {
+    fn old_text_mode_opens_as_custom() {
+        let empty = SplashConfig {
+            mode: "text".into(),
+            template: String::new(),
+            ..SplashConfig::default()
+        }
+        .normalized();
+        assert_eq!(empty.mode, SPLASH_MODE_CUSTOM);
+        assert_eq!(empty.template, "{time}\n{date}");
+        let kept = SplashConfig {
+            mode: "text".into(),
+            template: "{time_short}".into(),
+            ..SplashConfig::default()
+        }
+        .normalized();
+        assert_eq!(kept.template, "{time_short}");
+    }
+
+    #[test]
+    fn centered_text_lines_are_centered() {
         let info = TimeInfo {
             time: "12:34:56".into(),
             time_short: "12:34".into(),
@@ -564,7 +578,7 @@ mod tests {
             second: 56,
             month_short: "Feb".into(),
         };
-        let lines = clock_lines(&info);
+        let lines = render_template("{time}\n{date}\n{weekday}", &info);
         assert_eq!(lines[0], "12:34:56");
         assert_eq!(lines[1], "01.02.2026");
 

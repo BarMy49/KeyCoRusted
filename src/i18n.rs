@@ -269,7 +269,6 @@ const POLISH_UI: &[(&str, &str)] = &[
     ("Discord status", "Stan Discorda"),
     // Splash modes and options.
     ("Static image", "Obraz statyczny"),
-    ("Clock and date text", "Zegar i data jako tekst"),
     ("Big clock", "Duży zegar"),
     ("Date and time", "Data i godzina"),
     ("Custom template", "Własny szablon"),

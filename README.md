@@ -268,14 +268,13 @@ OLED preview shows the desktop's intended content. Firmware acknowledgements and
 | Mode | Content |
 | --- | --- |
 | `static` | Previously converted image stored in `splash.bin`. |
-| `clock` | Large `HH:MM` across the whole 0.91" screen, with a bar along the bottom that fills over each minute. Use `date_time`, `text` or `custom` to show the date. |
+| `clock` | Large `HH:MM` across the whole 0.91" screen, with a bar along the bottom that fills over each minute. Use `date_time` or `custom` to show the date. |
 | `date_time` | Big `HH:MM`, the seconds in a lit badge on the right, a line under the time that fills over each minute, and a date strip such as `SAT 19.12.2026` with two dots that close in on it as the minute passes. **Seconds shown as** picks the line, the dots or both; **Blinking colon** makes the colon blink each second. |
-| `text` | Built-in time/date text rendered with configurable font and spacing. |
-| `custom` | User template rendered with configurable font and spacing. |
+| `custom` | Your own template, such as `{time}\n{date}`, rendered with configurable font, spacing and alignment. A saved `text` mode from older versions opens as `custom`. |
 
 Choose a mode, set idle timeout and refresh interval in seconds, then click **Save splash settings**. Saving also requests a preview. **Preview** uses the engine's currently saved/applied splash settings, so save edited fields first. Static **Load image...** selects a PNG, converts and saves its buffer, and attempts to show it when connected. It does not replace the Pico's firmware boot image.
 
-Intervals and idle timeouts are clamped to 0.2–86,400 seconds. Text/custom modes allow 8–24 px fonts, 0–8 px line spacing, and `left` or `center` alignment; larger text may leave room for fewer lines. Dynamic modes refresh after idle activation; static mode does not need repeated updates. Device input and action display updates affect the idle timer.
+Intervals and idle timeouts are clamped to 0.2–86,400 seconds. Custom mode allows 8–24 px fonts, 0–8 px line spacing, and `left` or `center` alignment; larger text may leave room for fewer lines. Dynamic modes refresh after idle activation; static mode does not need repeated updates. Device input and action display updates affect the idle timer.
 
 Custom template placeholders use the computer's local time, in the keypad language and date format from Settings:
 

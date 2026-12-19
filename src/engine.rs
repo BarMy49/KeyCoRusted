@@ -23,10 +23,7 @@ use crate::{
     events::UiEventSender,
     execution::{ActionWorker, Work, WorkerEvent},
     protocol::{self, DeviceInfo},
-    splash::{
-        self, SPLASH_MODE_CLOCK, SPLASH_MODE_CUSTOM, SPLASH_MODE_STATIC, SPLASH_MODE_TEXT,
-        SplashConfig,
-    },
+    splash::{self, SPLASH_MODE_CLOCK, SPLASH_MODE_CUSTOM, SPLASH_MODE_STATIC, SplashConfig},
     store::{ActionStore, AppSettings, PresenceSettings},
     system,
 };
@@ -1355,13 +1352,6 @@ impl EngineActor {
             splash::SPLASH_MODE_DATE_TIME => {
                 splash::date_time_buffer(&time, &self.splash_config).map(Some)
             }
-            SPLASH_MODE_TEXT => splash::text_buffer(
-                &splash::clock_lines(&time),
-                self.splash_config.font_size,
-                &self.splash_config.alignment,
-                self.splash_config.line_spacing,
-            )
-            .map(Some),
             SPLASH_MODE_CUSTOM => splash::text_buffer(
                 &splash::render_template(&self.splash_config.template, &time),
                 self.splash_config.font_size,
