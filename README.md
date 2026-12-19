@@ -263,9 +263,10 @@ Use `|`, real newlines, or literal `\n` for separate lines. Templates retain unk
 
 Discord only lets an app read or change voice settings after you sign it in with OAuth2:
 
-1. In the [Discord Developer Portal](https://discord.com/developers/applications), open your application, go to **OAuth2**, and copy the **Client Secret**.
-2. Paste it into **Client secret** under Settings and click **Apply settings**.
-3. Discord shows an authorization prompt. Click **Authorize**. You have two minutes.
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), open your application and go to **OAuth2**.
+2. Under **Redirects**, add `http://localhost` and save. Discord refuses the sign-in when the app has no redirect, even though none is visited.
+3. Copy the **Client Secret**. Paste it into **Client secret** under Settings and click **Apply settings**.
+4. Discord shows an authorization prompt. Click **Authorize**. You have two minutes.
 
 The Activity Log says `Discord sign-in complete` once it works. The app saves the sign-in in `discord_token.json` next to `settings.json` and renews it on its own, so you only authorize once. Discord grants these voice scopes to the application's owner and to team members or app testers you add in the portal; other accounts are refused.
 
@@ -447,7 +448,7 @@ Successful writes use a synchronized temporary file and atomic replacement. Fail
 | Image missing after moving the app | Restore referenced files and correct absolute paths or working-directory-dependent relative paths. Splash uses its stored binary, while action images are loaded by path. |
 | Text/splash rendering fails | Check the log for missing supported Windows fonts or invalid images. Use high-contrast 128 × 32 artwork and valid decoding limits. |
 | Media says no session/unavailable | Start playback in an app that exposes Windows media-session information. No active session is different from an actual access/service failure. |
-| Discord presence works but voice actions fail | Add the client secret and authorize the app in Discord. `invalid_client` means a wrong secret; a refused authorization means the account is not the app's owner, a team member or an app tester. If the token exchange mentions `redirect_uri`, add `http://localhost` as a redirect in the portal's OAuth2 page. |
+| Discord presence works but voice actions fail | Add the client secret and authorize the app in Discord. `invalid_client` means a wrong secret; a refused authorization means the account is not the app's owner, a team member or an app tester. A message about `redirect_uri` means `http://localhost` is missing from the portal's OAuth2 Redirects. |
 | Save fails or settings revert | Check profile permissions, original JSON validity, free disk space, and the completed save result. The app restores confirmed state after a failed settings write. |
 | Another-instance/profile-lock error | Quit the existing instance. A stale lock filename itself does not hold the OS lock; do not delete files from an active profile as a workaround. |
 | Window closes but process remains | Expected tray operation. Use Show to reopen it or Quit to exit. For unexpected minimized startup, quit, back up settings, and set `start_minimized` to `false`. |

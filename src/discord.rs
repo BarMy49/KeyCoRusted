@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 /// Discord grants them to the application's owner and its team members or app testers.
 const VOICE_SCOPES: &[&str] = &["rpc", "rpc.voice.read", "rpc.voice.write"];
 const TOKEN_URL: &str = "https://discord.com/api/oauth2/token";
+/// RPC's AUTHORIZE refuses a redirect_uri argument but fails when the application has no
+/// redirect registered, so the README asks for this one and the code exchange repeats it.
+pub const REDIRECT_URI: &str = "http://localhost";
 /// AUTHORIZE waits for the person to click Authorize in Discord, so it gets far longer than
 /// the 5 seconds other requests get.
 const AUTHORIZE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -67,6 +70,7 @@ fn token_form(client_id: &str, client_secret: &str, grant: &Grant) -> Vec<(&'sta
         Grant::Code(code) => {
             form.push(("grant_type", "authorization_code".into()));
             form.push(("code", code.clone()));
+            form.push(("redirect_uri", REDIRECT_URI.into()));
         }
         Grant::Refresh(refresh) => {
             form.push(("grant_type", "refresh_token".into()));
@@ -661,10 +665,7 @@ impl DiscordSession {
                 }
                 Some("AUTHORIZE") => {
                     self.auth = AuthState::Unavailable;
-                    self.last_error = Some(format!(
-                        "Discord sign-in was declined or refused: {}",
-                        frame["data"]
-                    ));
+                    self.last_error = Some(authorize_error(&frame["data"]));
                 }
                 _ => {
                     self.last_error =
@@ -721,6 +722,20 @@ impl DiscordSession {
                 settings: self.voice_settings.clone(),
             });
         }
+    }
+}
+
+fn authorize_error(data: &Value) -> String {
+    let message = data
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if message.contains("redirect_uri") {
+        format!(
+            "Discord sign-in needs a redirect: in the Developer Portal open OAuth2, add {REDIRECT_URI} under Redirects, save, then press Apply settings ({message})"
+        )
+    } else {
+        format!("Discord sign-in was declined or refused: {data}")
     }
 }
 
@@ -829,6 +844,7 @@ mod tests {
         let form = token_form("app", "secret", &Grant::Code("abc".into()));
         assert!(form.contains(&("grant_type", "authorization_code".into())));
         assert!(form.contains(&("code", "abc".into())));
+        assert!(form.contains(&("redirect_uri", REDIRECT_URI.into())));
         let form = token_form("app", "secret", &Grant::Refresh("r1".into()));
         assert!(form.contains(&("grant_type", "refresh_token".into())));
         assert!(form.contains(&("refresh_token", "r1".into())));
@@ -880,6 +896,8 @@ mod tests {
         );
         assert_eq!(session.auth, AuthState::Unavailable);
         assert!(session.last_error.take().unwrap().contains("declined"));
+        let missing = json!({"code":5000,"message":"OAuth2 Error: invalid_request: Missing \"redirect_uri\" in request."});
+        assert!(authorize_error(&missing).contains("add http://localhost under Redirects"));
         assert_eq!(request_timeout("AUTHORIZE"), AUTHORIZE_TIMEOUT);
         assert_eq!(request_timeout("SET_VOICE_SETTINGS"), REQUEST_TIMEOUT);
     }
