@@ -176,7 +176,7 @@ Hold **Key 1 for approximately 700 ms** to enter the existing built-in game mode
 | `macro` | **Keys and macro** in the app: a chain of steps. Pick a step type (press keys, type text, wait, show on screen, clear screen), fill it in and press **Add step**; for keys, pick each key from the list and press **Add key**. Steps can be moved up, down or removed. It is saved as a script using the commands below. |
 | `hotkey` | A single key or combination, for example `ctrl+shift+s`. Older mappings keep working and open in the step editor as one **Press keys** step; saving them stores a macro. |
 | `volume` | `volume_up`, `volume_down`, or `volume_mute`. Defaults to volume-bar feedback when no explicit display kind is selected. |
-| `media` | `media_play_pause`, `media_next`, `media_previous`, or `media_stop`. Defaults to current-media feedback. |
+| `media` | `media_play_pause`, `media_next`, `media_previous`, or `media_stop`. Defaults to current-media feedback: a play, pause or stop symbol with the track title and artist, or a crossed-out note when nothing is playing. |
 | `toggle` | Alternates saved ON/OFF state and executes the corresponding branch, then shows the screen response chosen for the new state. |
 | `discord` | A supported Discord voice command; requires a working, permitted RPC session. |
 

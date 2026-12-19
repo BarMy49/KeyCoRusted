@@ -76,7 +76,6 @@ pub fn volume_display_lines(status: &VolumeStatus, locale: &Locale) -> Vec<Strin
 }
 
 pub fn media_display_lines(status: &MediaStatus, locale: &Locale) -> Vec<String> {
-    let no_title = || locale.text("no_title").to_owned();
     if !status.available {
         return vec![
             locale.text("media").into(),
@@ -98,26 +97,7 @@ pub fn media_display_lines(status: &MediaStatus, locale: &Locale) -> Vec<String>
             locale.text("no_media").into(),
         ];
     }
-    let title = clean_media_text(&status.title);
-    let artist = clean_media_text(&status.artist);
-    let (title, artist) = if !artist.is_empty() {
-        (if title.is_empty() { no_title() } else { title }, artist)
-    } else if let Some((left, right)) = [" - ", " – ", " — ", " | "]
-        .iter()
-        .find_map(|separator| {
-            title
-                .split_once(separator)
-                .map(|(left, right)| (left.trim().to_owned(), right.trim().to_owned()))
-        })
-        .filter(|(left, right)| !left.is_empty() && !right.is_empty())
-    {
-        (right, left)
-    } else {
-        (
-            if title.is_empty() { no_title() } else { title },
-            String::new(),
-        )
-    };
+    let (title, artist) = media_track(status, locale);
     let mut lines = vec![
         format!(
             "{} {}",
@@ -137,6 +117,78 @@ pub fn media_display_lines(status: &MediaStatus, locale: &Locale) -> Vec<String>
     }
     lines.truncate(4);
     lines
+}
+
+/// The title and artist of the playing track, split out of a "Artist - Title" title when
+/// the player gives no artist.
+fn media_track(status: &MediaStatus, locale: &Locale) -> (String, String) {
+    let no_title = || locale.text("no_title").to_owned();
+    let title = clean_media_text(&status.title);
+    let artist = clean_media_text(&status.artist);
+    if !artist.is_empty() {
+        (if title.is_empty() { no_title() } else { title }, artist)
+    } else if let Some((left, right)) = [" - ", " – ", " — ", " | "]
+        .iter()
+        .find_map(|separator| {
+            title
+                .split_once(separator)
+                .map(|(left, right)| (left.trim().to_owned(), right.trim().to_owned()))
+        })
+        .filter(|(left, right)| !left.is_empty() && !right.is_empty())
+    {
+        (right, left)
+    } else {
+        (
+            if title.is_empty() { no_title() } else { title },
+            String::new(),
+        )
+    }
+}
+
+/// The playback symbol drawn on the media screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaIcon {
+    Play,
+    Pause,
+    Stop,
+    /// A music note, crossed out: nothing is playing or media is unavailable.
+    Nothing,
+}
+
+/// What the media screen shows: a playback icon, the title and the artist (or a status).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaScreen {
+    pub icon: MediaIcon,
+    pub title: String,
+    pub detail: String,
+}
+
+pub fn media_screen(status: &MediaStatus, locale: &Locale) -> MediaScreen {
+    if !status.available {
+        return MediaScreen {
+            icon: MediaIcon::Nothing,
+            title: locale.text("media").into(),
+            detail: locale.text("unavailable").into(),
+        };
+    }
+    if !media_has_track(status) {
+        return MediaScreen {
+            icon: MediaIcon::Nothing,
+            title: locale.text("no_media").to_uppercase(),
+            detail: locale.text("nothing_playing").into(),
+        };
+    }
+    let (title, artist) = media_track(status, locale);
+    let icon = match playback_label(&status.status, locale).as_str() {
+        label if label == locale.text("play") => MediaIcon::Play,
+        label if label == locale.text("pause") => MediaIcon::Pause,
+        _ => MediaIcon::Stop,
+    };
+    MediaScreen {
+        icon,
+        title,
+        detail: artist,
+    }
 }
 
 pub fn media_has_track(status: &MediaStatus) -> bool {

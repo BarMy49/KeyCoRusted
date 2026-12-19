@@ -366,12 +366,113 @@ pub fn discord_buffer(screen: &crate::actions::DiscordScreen) -> Result<Vec<u8>,
     Ok(image_to_buffer(&image))
 }
 
+/// The media screen: a play, pause or stop symbol (or a crossed-out note when nothing is
+/// playing) on the left, the track title in large text and the artist under it.
+pub fn media_buffer(screen: &crate::system::MediaScreen) -> Result<Vec<u8>, String> {
+    use crate::system::MediaIcon;
+    const RIGHT: u32 = 38;
+    let font = load_font(40, true)?;
+    let mut image = GrayImage::new(DISPLAY_WIDTH as u32, DISPLAY_HEIGHT as u32);
+    let mut set = |x: i32, y: i32, lit: bool| {
+        if (0..DISPLAY_WIDTH as i32).contains(&x) && (0..DISPLAY_HEIGHT as i32).contains(&y) {
+            image.put_pixel(x as u32, y as u32, Luma([if lit { 255 } else { 0 }]));
+        }
+    };
+    for y in 0..30i32 {
+        for x in 0..30i32 {
+            let lit = match screen.icon {
+                // A triangle pointing right.
+                MediaIcon::Play => (7..=26).contains(&x) && (y - 15).abs() * 2 <= (26 - x),
+                MediaIcon::Pause => {
+                    (6..=24).contains(&y) && ((7..=12).contains(&x) || (17..=22).contains(&x))
+                }
+                MediaIcon::Stop => (6..=24).contains(&y) && (5..=23).contains(&x),
+                MediaIcon::Nothing => {
+                    // A beamed pair of notes.
+                    let head = |cx: f32, cy: f32| {
+                        ((x as f32 - cx) / 4.2).powi(2) + ((y as f32 - cy) / 3.2).powi(2) <= 1.0
+                    };
+                    head(8.0, 23.0)
+                        || head(21.0, 20.0)
+                        || ((11..=12).contains(&x) && (6..=23).contains(&y))
+                        || ((24..=25).contains(&x) && (3..=20).contains(&y))
+                        || ((11..=25).contains(&x) && {
+                            let top = 6 - (x - 11) * 3 / 14;
+                            (top..=top + 3).contains(&y)
+                        })
+                }
+            };
+            set(x, y, lit);
+        }
+    }
+    if screen.icon == MediaIcon::Nothing {
+        for step in 0..=120 {
+            let t = step as f32 / 120.0;
+            let (x, y) = (1.0 + t * 27.0, 1.0 + t * 27.0);
+            for dy in -2..=2 {
+                set(x as i32, y as i32 + dy, (-1..=0).contains(&dy));
+            }
+        }
+    }
+    for y in 3..29 {
+        image.put_pixel(RIGHT - 4, y, Luma([255]));
+    }
+
+    let width = DISPLAY_WIDTH as u32 - RIGHT - 1;
+    let title = fitted_line(&screen.title.to_uppercase(), &font, width, 13, 9);
+    if screen.detail.is_empty() {
+        let y = (DISPLAY_HEIGHT as i64 - title.height() as i64) / 2;
+        image::imageops::overlay(&mut image, &title, RIGHT as i64, y);
+    } else {
+        image::imageops::overlay(
+            &mut image,
+            &title,
+            RIGHT as i64,
+            (16 - title.height() as i64) / 2 + 1,
+        );
+        let detail = fitted_line(&screen.detail.to_uppercase(), &font, width, 8, 7);
+        image::imageops::overlay(&mut image, &detail, RIGHT as i64, 22);
+    }
+    Ok(image_to_buffer(&image))
+}
+
+/// Like `fitted_text`, but a text that would have to shrink below `min_height` to fit is
+/// cut short with ".." instead, so long titles stay readable.
+fn fitted_line(
+    text: &str,
+    font: &FontArc,
+    max_width: u32,
+    max_height: u32,
+    min_height: u32,
+) -> GrayImage {
+    let mut candidate = text.trim().to_owned();
+    let mut cut = false;
+    loop {
+        let shown = if cut {
+            format!("{}..", candidate.trim_end())
+        } else {
+            candidate.clone()
+        };
+        let rendered = fitted_text(&shown, font, max_width, max_height);
+        if (rendered.height() >= min_height && rendered.width() <= max_width)
+            || candidate.chars().count() <= 1
+        {
+            return rendered;
+        }
+        candidate.pop();
+        cut = true;
+    }
+}
+
 /// Renders `text` at the largest size whose lit pixels fit in `max_width` × `max_height`,
 /// cropped to those pixels. Font metrics put a lot of empty space above digits, so fitting
 /// the drawn pixels rather than the font size is what makes the digits fill the screen.
 fn fitted_text(text: &str, font: &FontArc, max_width: u32, max_height: u32) -> GrayImage {
     let mut best = GrayImage::new(1, 1);
-    for size in (8..=64).rev() {
+    // Drawn pixels are never taller than about 0.75 of the font size, so larger sizes
+    // than this cannot fit and are skipped.
+    let largest = (max_height * 2).clamp(8, 64);
+    for size in (8..=largest).rev() {
         let scale = PxScale::from(size as f32);
         let (width, _) = text_size(scale, font, text);
         let mut canvas = GrayImage::new(width + 8, size * 2);
@@ -676,6 +777,54 @@ mod tests {
         assert!(muted.crossed && !muted.headphones);
         let volume = discord_status_screen("discord-output-up", &settings, &locale).unwrap();
         assert_eq!(volume.level, Some(1.0));
+    }
+
+    #[test]
+    fn media_screen_draws_icon_title_and_artist() {
+        use crate::system::{MediaStatus, media_screen};
+        let locale = crate::i18n::Locale::default();
+        let status = |title: &str, artist: &str, state: &str| MediaStatus {
+            title: title.into(),
+            artist: artist.into(),
+            status: state.into(),
+            available: true,
+            error: String::new(),
+        };
+        let dump = std::env::var_os("KEYCORUSTED_MEDIA_PNG");
+        for (index, status) in [
+            status("Bohemian Rhapsody", "Queen", "Playing"),
+            status(
+                "A very long track title that will not fit",
+                "Some Artist Name Here",
+                "Paused",
+            ),
+            status("Intro", "", "Stopped"),
+            status("", "", "Closed"),
+            MediaStatus::default(),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let buffer = media_buffer(&media_screen(status, &locale)).unwrap();
+            assert_eq!(buffer.len(), DISPLAY_BUFFER_SIZE);
+            let lit = |x0: usize, x1: usize| {
+                (x0..x1)
+                    .flat_map(|x| (0..DISPLAY_HEIGHT).map(move |y| (x, y)))
+                    .filter(|&(x, y)| buffer[x + (y / 8) * DISPLAY_WIDTH] & (1 << (y & 7)) != 0)
+                    .count()
+            };
+            assert!(lit(0, 30) > 60, "icon missing for screen {index}");
+            assert!(
+                lit(38, DISPLAY_WIDTH) > 60,
+                "text missing for screen {index}"
+            );
+            if let Some(directory) = &dump {
+                image_buffer_preview(&buffer)
+                    .unwrap()
+                    .save(std::path::Path::new(directory).join(format!("media{index}.png")))
+                    .unwrap();
+            }
+        }
     }
 
     #[test]

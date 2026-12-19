@@ -316,8 +316,11 @@ fn stale_system_status_cannot_replace_newer_display_request() {
     rig.ready();
     rig.actor.display_sequence = 20;
     rig.actor.status_in_flight = true;
-    rig.actor
-        .handle_command(EngineCommand::SystemStatusReady(19, vec!["STALE".into()]));
+    rig.actor.handle_command(EngineCommand::SystemStatusReady(
+        19,
+        vec!["STALE".into()],
+        None,
+    ));
     assert!(!rig.actor.status_in_flight);
     assert!(
         !rig.events

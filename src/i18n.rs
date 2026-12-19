@@ -59,6 +59,7 @@ const STRINGS: &[(&str, [&str; 2])] = &[
     ("media", ["MEDIA", "MEDIA"]),
     ("no_media", ["No media", "Brak multimediow"]),
     ("no_title", ["No title", "Brak tytulu"]),
+    ("nothing_playing", ["NOTHING PLAYING", "NIC NIE GRA"]),
     ("closed", ["CLOSED", "ZAMKN."]),
     ("open", ["OPEN", "OTWARTE"]),
     ("loading", ["LOAD", "LADOW."]),

@@ -85,7 +85,7 @@ pub enum EngineCommand {
     RunAction(Action),
     ActionDisplay(u64, Vec<String>),
     ActionCompleted(u64, Result<(), String>),
-    SystemStatusReady(u64, Vec<String>),
+    SystemStatusReady(u64, Vec<String>, Option<Vec<u8>>),
     SetSplash(SplashConfig),
     SaveSplash(Vec<u8>),
     SendBuffer(Vec<u8>),
@@ -421,13 +421,13 @@ impl EngineActor {
                     }
                 }
             }
-            EngineCommand::SystemStatusReady(sequence, lines) => {
+            EngineCommand::SystemStatusReady(sequence, lines, buffer) => {
                 self.status_in_flight = false;
                 if let Some(worker) = self.status_thread.take() {
                     let _ = worker.join();
                 }
                 if sequence == self.display_sequence {
-                    self.complete_system_status(lines);
+                    self.complete_system_status(lines, buffer);
                 }
                 if let Some((pending_sequence, kind)) = self.pending_status.take()
                     && pending_sequence == self.display_sequence
@@ -1259,12 +1259,15 @@ impl EngineActor {
                 if is_media {
                     thread::sleep(Duration::from_millis(300));
                 }
-                let lines = if is_media {
-                    system::media_display_lines(&system::media_status(), &locale)
+                let (lines, buffer) = if is_media {
+                    let status = system::media_status();
+                    let buffer = splash::media_buffer(&system::media_screen(&status, &locale)).ok();
+                    (system::media_display_lines(&status, &locale), buffer)
                 } else {
-                    system::volume_display_lines(&system::volume_status(), &locale)
+                    let lines = system::volume_display_lines(&system::volume_status(), &locale);
+                    (lines, None)
                 };
-                let _ = sender.send(EngineCommand::SystemStatusReady(sequence, lines));
+                let _ = sender.send(EngineCommand::SystemStatusReady(sequence, lines, buffer));
             }) {
             Ok(worker) => self.status_thread = Some(worker),
             Err(error) => {
@@ -1274,10 +1277,22 @@ impl EngineActor {
         }
     }
 
-    fn complete_system_status(&mut self, lines: Vec<String>) {
+    fn complete_system_status(&mut self, lines: Vec<String>, buffer: Option<Vec<u8>>) {
         let lines = self.render_display_lines(lines);
-        let _ = self.events.send(UiEvent::DisplayLines(lines.clone()));
-        let _ = self.send_json(&protocol::build_display_text(&lines, true));
+        let image = buffer
+            .filter(|_| {
+                !self.device_info.as_ref().is_some_and(|info| {
+                    info.has_display_geometry() && !info.has_supported_display()
+                })
+            })
+            .and_then(|buffer| Some((protocol::build_display_image(&buffer).ok()?, buffer)));
+        if let Some((message, buffer)) = image {
+            let _ = self.events.send(UiEvent::DisplayBuffer(buffer));
+            let _ = self.send_json(&message);
+        } else {
+            let _ = self.events.send(UiEvent::DisplayLines(lines.clone()));
+            let _ = self.send_json(&protocol::build_display_text(&lines, true));
+        }
         self.arm_splash_timer();
         self.last_status_line = lines.join(" ").trim().to_owned();
         self.update_presence_activity();
